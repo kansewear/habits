@@ -1,775 +1,531 @@
 'use strict';
 
-/* ================== constants ================== */
-const KEY = 'habit-tracker.v1';
-// Без красного и розового: красный занят под «не сделано».
-const COLORS = ['#7c6cff', '#3ddc97', '#ffb020', '#38bdf8', '#c084fc', '#2dd4bf', '#a3e635', '#fb923c'];
-const EMOJI = ['💪', '🏃', '🚶', '🧘', '📖', '✍️', '🧠', '🎯', '💧', '🥗', '🍎', '🍬', '🚭', '📵', '🛌', '☀️', '🦷', '🧹', '💊', '❄️', '🎸', '🇬🇧', '💰', '🙏'];
-const SUGGEST = [
-  { name: 'Зарядка', emoji: '💪' }, { name: 'Чтение', emoji: '📖' }, { name: 'Без сладкого', emoji: '🍬' },
-  { name: 'Лечь до 23:30', emoji: '🛌' }, { name: 'Медитация', emoji: '🧘' }, { name: 'Прогулка', emoji: '🚶' },
-];
-const MILESTONES = [3, 7, 14, 21, 30, 50, 75, 100, 150, 200, 250, 300, 365, 500, 730, 1000];
-const TITLES = ['Новичок', 'Ученик', 'Упорный', 'Боец', 'Мастер', 'Чемпион', 'Легенда', 'Миф'];
-const XP_DONE = 10, XP_PERFECT = 25;
-const TYPES = { check: 'Да / Нет', number: 'Число', time: 'Время' };
+/* ================== даты ================== */
+const KEY = 'habit-tracker.v1'; // не менять: под этим ключом лежат данные на телефоне
+const WD = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+const WD_FULL = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+const MON = ['янв.', 'февр.', 'марта', 'апр.', 'мая', 'июня', 'июля', 'авг.', 'сент.', 'окт.', 'нояб.', 'дек.'];
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
-const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
-const WD = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'];
-const WD_ACC = ['понедельник', 'вторник', 'среду', 'четверг', 'пятницу', 'субботу', 'воскресенье'];
-
-/* ================== dates ================== */
 const pad = n => String(n).padStart(2, '0');
 const keyOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const todayKey = () => keyOf(new Date());
 const toDate = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d, 12); };
 const addDays = (k, n) => { const d = toDate(k); d.setDate(d.getDate() + n); return keyOf(d); };
 const dow = k => (toDate(k).getDay() + 6) % 7; // 0 = понедельник
-function dayTitle(k) {
-  const t = todayKey();
-  if (k === t) return 'Сегодня';
-  if (k === addDays(t, -1)) return 'Вчера';
-  const d = toDate(k);
-  return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}`;
-}
-function daySub(k) { const d = toDate(k); return `${WD[dow(k)]}, ${d.getDate()} ${MONTHS_GEN[d.getMonth()]}`; }
-function plural(n, one, few, many) {
-  const a = Math.abs(n) % 100, b = a % 10;
-  if (a > 10 && a < 20) return many;
-  if (b > 1 && b < 5) return few;
-  if (b === 1) return one;
-  return many;
-}
-const days = n => `${n} ${plural(n, 'день', 'дня', 'дней')}`;
+const monday = k => addDays(k, -dow(k));
+const weekOf = m => WD.map((_, i) => addDays(m, i));
+const short = k => `${toDate(k).getDate()} ${MON[toDate(k).getMonth()]}`;
 
-/* ================== storage ================== */
-function fresh() { return { version: 1, habits: [], log: {}, settings: { sound: true, lastBackup: null, installHintClosed: false } }; }
-function valid(d) { return d && Array.isArray(d.habits) && d.log && typeof d.log === 'object'; }
+/* ================== данные ================== */
+const TYPES = { check: 'Да / Нет', number: 'Число', time: 'Минуты' };
+const TAGS = ['Утро', 'День', 'Вечер', 'Спорт', 'Здоровье', 'Учёба', 'Работа', 'Дом'];
+const IDEAS = ['Зарядка', 'Чтение', 'Медитация', 'Прогулка', 'Без сладкого', 'Лечь до 23:30'];
+const fresh = () => ({ version: 1, habits: [], log: {}, settings: { sound: true, lastBackup: null, installHintClosed: false, autoHide: false } });
+const isDay = k => /^\d{4}-\d\d-\d\d$/.test(k) && k > '2000';
+const valid = d => !!d && Array.isArray(d.habits) && !!d.log && typeof d.log === 'object' && d.habits.every(h => h && /^[\w-]+$/.test(h.id));
 function normalize(d) {
-  const f = fresh();
-  d.version = 1;
-  d.settings = Object.assign(f.settings, d.settings || {});
+  d.settings = Object.assign(fresh().settings, d.settings || {});
   d.habits.forEach((h, i) => {
+    h.name = String(h.name || 'Привычка');
     h.type = TYPES[h.type] ? h.type : 'check';
-    h.color = h.color || COLORS[i % COLORS.length];
-    h.emoji = h.emoji || '✅';
-    h.start = h.start || todayKey();
-    if (h.order == null) h.order = i;
+    h.target = Math.max(0.1, Number(h.target) || 1);
+    h.start = isDay(h.start) ? h.start : todayKey();
+    h.tags = Array.isArray(h.tags) ? h.tags.map(String) : [];
+    if (!Number.isFinite(h.order)) h.order = i;
   });
   return d;
 }
 function load() {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) { const d = JSON.parse(raw); if (valid(d)) return normalize(d); }
-  } catch (e) { /* пустое или битое хранилище */ }
+  try { const d = JSON.parse(localStorage.getItem(KEY)); if (valid(d)) return normalize(d); } catch (e) { /* нет данных */ }
   return fresh();
 }
 let db = load();
-function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(db)); }
-  catch (e) { toast('⚠️ Не удалось сохранить данные'); }
-}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { toast('Не удалось сохранить данные'); } }
 const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
-/* ================== model ================== */
 const active = () => db.habits.filter(h => !h.archived).sort((a, b) => a.order - b.order);
-const archived = () => db.habits.filter(h => h.archived);
 const byId = id => db.habits.find(h => h.id === id);
-const entry = (day, h) => db.log[day] && db.log[day][h.id];
-const statusOf = (day, h) => { const e = entry(day, h); return (e && e.s) || null; };
-const valueOf = (day, h) => { const e = entry(day, h); return (e && e.v) || 0; };
-function setEntry(day, h, patch) {
-  const e = Object.assign({}, (db.log[day] && db.log[day][h.id]) || {}, patch);
+const entry = (k, h) => (db.log[k] && db.log[k][h.id]) || {};
+const st = (k, h) => entry(k, h).s || null;
+const unit = h => h.type === 'time' ? 'мин' : (h.unit || '');
+const round = v => Math.round(v * 100) / 100;
+function setEntry(k, h, patch) {
+  const e = Object.assign({}, entry(k, h), patch);
   if (!e.s) delete e.s;
   if (!e.v) delete e.v;
-  if (Object.keys(e).length) {
-    db.log[day] = db.log[day] || {};
-    db.log[day][h.id] = e;
-    if (day < h.start) h.start = day;
-  } else if (db.log[day]) {
-    delete db.log[day][h.id];
-    if (!Object.keys(db.log[day]).length) delete db.log[day];
+  const row = db.log[k] || (db.log[k] = {});
+  if (Object.keys(e).length) { row[h.id] = e; if (k < h.start) h.start = k; } else delete row[h.id];
+  if (!Object.keys(row).length) delete db.log[k];
+}
+
+/* Текущая серия. Пропуск её не рвёт, «нет» рвёт. Последние 3 дня можно не успеть отметить. */
+function chainOf(h) {
+  const t = todayKey(), days = new Set(), grace = addDays(t, -3);
+  let last = null;
+  for (let d = t; d >= h.start; d = addDays(d, -1)) {
+    const s = st(d, h);
+    if (s === 'done') { days.add(d); last = last || d; }
+    else if (s === 'skip' || (!s && !last && d > grace)) continue;
+    else break;
   }
+  return { len: days.size, days, last };
 }
-
-/* Серия: подряд дни «сделано». «Пропуск» не рвёт и не добавляет.
-   «Не сделано» и пустой прошедший день рвут. Пустое «сегодня» ещё не считается. */
-function streaks(h) {
-  const t = todayKey();
-  let cur = 0, d = statusOf(t, h) == null ? addDays(t, -1) : t;
-  while (d >= h.start) {
-    const s = statusOf(d, h);
-    if (s === 'done') cur++;
-    else if (s !== 'skip') break;
-    d = addDays(d, -1);
+function bestOf(h) {
+  let best = chainOf(h).len, run = 0;
+  for (let d = h.start, t = todayKey(); d <= t; d = addDays(d, 1)) {
+    const s = st(d, h);
+    if (s === 'done') best = Math.max(best, ++run); else if (s !== 'skip') run = 0;
   }
-  let best = 0, run = 0;
-  for (let x = h.start; x <= t; x = addDays(x, 1)) {
-    const s = statusOf(x, h);
-    if (s === 'done') { run++; if (run > best) best = run; }
-    else if (s === 'skip' || (x === t && s == null)) { /* не влияет */ }
-    else run = 0;
-  }
-  return { cur, best };
+  return best;
 }
-/* Выполнение: сделано / (дни без пропусков). Пустые прошедшие дни считаются невыполненными. */
-function tally(h, from, to) {
-  const t = todayKey();
-  let done = 0, den = 0, skip = 0, fail = 0;
-  for (let x = from < h.start ? h.start : from; x <= to && x <= t; x = addDays(x, 1)) {
-    const s = statusOf(x, h);
-    if (s === 'skip') { skip++; continue; }
-    if (x === t && s == null) continue;
-    den++;
-    if (s === 'done') done++; else fail++;
-  }
-  return { done, den, skip, fail };
-}
-function rateAll(from, to) {
-  let done = 0, den = 0;
-  active().forEach(h => { const r = tally(h, from, to); done += r.done; den += r.den; });
-  return den ? done / den : null;
-}
-function isPerfect(day) {
-  const hs = db.habits.filter(h => !h.archived && h.start <= day);
-  if (!hs.length) return false;
-  let anyDone = false;
-  for (const h of hs) {
-    const s = statusOf(day, h);
-    if (s === 'done') anyDone = true;
-    else if (s !== 'skip') return false;
-  }
-  return anyDone;
-}
-function xpTotal() {
-  let xp = 0;
-  for (const day in db.log) {
-    for (const id in db.log[day]) if (db.log[day][id].s === 'done') xp += XP_DONE;
-    if (isPerfect(day)) xp += XP_PERFECT;
-  }
-  return xp;
-}
-function levelOf(xp) {
-  let lvl = 1, need = 100;
-  while (xp >= need) { xp -= need; lvl++; need = 100 + 50 * (lvl - 1); }
-  return { lvl, into: xp, need, title: TITLES[Math.min(TITLES.length - 1, Math.floor((lvl - 1) / 3))] };
-}
-function perfectInRange(from, to) { let n = 0; for (let x = from; x <= to; x = addDays(x, 1)) if (isPerfect(x)) n++; return n; }
-function perfectStreak() {
-  const t = todayKey();
-  let n = 0, d = isPerfect(t) ? t : addDays(t, -1);
-  while (isPerfect(d)) { n++; d = addDays(d, -1); }
-  return n;
-}
-function unitText(h) { return h.type === 'time' ? 'мин' : (h.unit || ''); }
-function stepOf(h) { return h.type === 'time' ? 5 : (h.step || 1); }
-
-/* ================== sound & fx ================== */
-const sfx = {
-  ctx: null,
-  get() {
-    if (!db.settings.sound) return null;
-    if (!this.ctx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; this.ctx = new C(); }
-    if (this.ctx.state === 'suspended') this.ctx.resume();
-    return this.ctx;
-  },
-  tone(freq, at, dur, vol, type = 'sine') {
-    const c = this.get(); if (!c) return;
-    const t = c.currentTime + at, o = c.createOscillator(), g = c.createGain();
-    o.type = type; o.frequency.value = freq;
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + dur + 0.05);
-  },
-  ding() { this.tone(1318.5, 0, 1.1, 0.22); this.tone(2637, 0, 0.45, 0.06); this.tone(1975.5, 0.06, 0.9, 0.1); },
-  soft() { this.tone(640, 0, 0.16, 0.07, 'triangle'); },
-  thud() { this.tone(196, 0, 0.28, 0.16, 'triangle'); this.tone(147, 0.07, 0.32, 0.12, 'triangle'); },
-  tick() { this.tone(980, 0, 0.12, 0.08); },
-  fanfare() { [1046.5, 1318.5, 1568, 2093].forEach((f, i) => this.tone(f, i * 0.09, 0.8, 0.13)); },
-};
-const buzz = ms => { if (navigator.vibrate) navigator.vibrate(ms); };
-
-function toast(text) {
-  const el = document.createElement('div');
-  el.className = 'toast'; el.textContent = text;
-  document.getElementById('toasts').appendChild(el);
-  setTimeout(() => el.remove(), 3100);
-}
-function floatXP(anchor, text) {
-  if (!anchor) return;
-  const r = anchor.getBoundingClientRect();
-  const el = document.createElement('div');
-  el.className = 'xp'; el.textContent = text;
-  el.style.left = (r.left + r.width / 2) + 'px'; el.style.top = (r.top + r.height / 2) + 'px';
-  document.body.appendChild(el);
-  setTimeout(() => el.remove(), 1000);
-}
-function confetti(amount = 140) {
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const cv = document.getElementById('confetti'), ctx = cv.getContext('2d');
-  const dpr = devicePixelRatio || 1;
-  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; ctx.scale(dpr, dpr);
-  const cols = [...COLORS, '#ffc63d', '#ffffff'];
-  const ps = Array.from({ length: amount }, () => ({
-    x: innerWidth / 2 + (Math.random() - 0.5) * 80, y: innerHeight * 0.35,
-    vx: (Math.random() - 0.5) * 13, vy: -Math.random() * 13 - 4,
-    w: 6 + Math.random() * 6, h: 4 + Math.random() * 4, r: Math.random() * 6, vr: (Math.random() - 0.5) * 0.4,
-    c: cols[(Math.random() * cols.length) | 0],
-  }));
-  const t0 = performance.now();
-  (function frame(t) {
-    const k = (t - t0) / 1900;
-    ctx.clearRect(0, 0, innerWidth, innerHeight);
-    ps.forEach(p => {
-      p.vy += 0.38; p.vx *= 0.985; p.x += p.vx; p.y += p.vy; p.r += p.vr;
-      ctx.save(); ctx.globalAlpha = Math.max(0, 1 - k); ctx.translate(p.x, p.y); ctx.rotate(p.r);
-      ctx.fillStyle = p.c; ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h); ctx.restore();
-    });
-    if (k < 1) requestAnimationFrame(frame); else ctx.clearRect(0, 0, innerWidth, innerHeight);
-  })(t0);
-}
-
-/* ================== actions ================== */
-const ui = { tab: 'today', day: null, showMarked: true, statsMonth: null };
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const curDay = () => ui.day || todayKey();
-
-/* Любое изменение отметки проходит через change(): считаем награды «до» и «после». */
-function change(h, day, mutate, anchor) {
-  const before = { lvl: levelOf(xpTotal()).lvl, best: streaks(h).best, perfect: isPerfect(day), s: statusOf(day, h) };
-  mutate();
-  save();
-  const s = statusOf(day, h);
-  if (s === before.s) return;
-  if (s === 'done') {
-    sfx.ding(); buzz(12); floatXP(anchor, `+${XP_DONE} XP`);
-    const st = streaks(h);
-    if (MILESTONES.includes(st.cur)) setTimeout(() => { toast(`🔥 ${days(st.cur)} подряд — ${h.name}!`); confetti(90); }, 250);
-    else if (st.cur > before.best && before.best >= 3) setTimeout(() => toast(`🏆 Новый рекорд: ${days(st.cur)} — ${h.name}`), 250);
-  } else if (s === 'skip') { sfx.soft(); buzz(6); }
-  else if (s === 'fail') { sfx.thud(); buzz([10, 40, 10]); }
-  if (isPerfect(day) && !before.perfect) setTimeout(() => { confetti(); sfx.fanfare(); toast(`✨ Идеальный день! +${XP_PERFECT} XP`); }, 380);
-  const lv = levelOf(xpTotal());
-  if (lv.lvl > before.lvl) setTimeout(() => { toast(`⭐ Уровень ${lv.lvl} · ${lv.title}`); confetti(80); }, 1100);
-}
-function setStatus(h, day, s, anchor) {
-  change(h, day, () => setEntry(day, h, { s: statusOf(day, h) === s ? null : s }), anchor);
-}
-function setValue(h, day, v, anchor) {
-  v = Math.max(0, Math.round(v * 100) / 100);
-  const prev = statusOf(day, h);
-  const s = v >= (h.target || 1) ? 'done' : (prev === 'skip' || prev === 'fail' ? prev : null);
-  change(h, day, () => setEntry(day, h, { v, s }), anchor);
-}
-function leaveThen(card, fn) {
-  if (!card || matchMedia('(prefers-reduced-motion: reduce)').matches) { fn(); return; }
-  card.style.height = card.offsetHeight + 'px';
-  card.offsetHeight; // reflow
-  card.classList.add('leaving');
-  card.style.height = '0px';
-  setTimeout(fn, 330);
-}
-
-/* ================== render: today ================== */
-const view = () => document.getElementById('view');
-const RING_LEN = 2 * Math.PI * 34;
-
-function levelBar() {
-  const lv = levelOf(xpTotal());
-  return `<div class="level">
-    <div class="level-badge">${lv.lvl}</div>
-    <div class="level-info">
-      <div class="level-row"><span>${lv.title}</span><span>${lv.into} / ${lv.need} XP</span></div>
-      <div class="bar"><i style="width:${(lv.into / lv.need * 100).toFixed(1)}%"></i></div>
-    </div></div>`;
-}
-function chainDots(h, day) {
-  let out = '';
-  // новые дни первыми + row-reverse в CSS: на узком экране обрезаются самые старые точки
-  for (let i = 1; i <= 7; i++) {
-    const d = addDays(day, -i);
-    const s = d >= h.start ? statusOf(d, h) : null;
-    out += `<i class="${s || ''}"></i>`;
-  }
-  return `<span class="chain" aria-hidden="true">${out}</span>`;
-}
-function streakLabel(h) {
-  const { cur } = streaks(h);
-  return cur ? `<span class="streak">🔥 ${cur}</span>` : `<span class="streak zero">🔥 0</span>`;
-}
-function pendingCard(h, day) {
-  const v = valueOf(day, h);
-  const isNum = h.type !== 'check';
-  const extra = isNum ? `<div class="numline"><div class="progress-mini"><i style="width:${Math.min(100, v / (h.target || 1) * 100)}%"></i></div><span>${v}/${h.target} ${esc(unitText(h))}</span></div>` : '';
-  const numTxt = '';
-  const main = isNum
-    ? `<button class="act main" data-a="plus" data-id="${h.id}" aria-label="Добавить ${stepOf(h)}">+</button>`
-    : `<button class="act main" data-a="done" data-id="${h.id}" aria-label="Сделано">✓</button>`;
-  const side = isNum
-    ? `<button class="act" data-a="more" data-id="${h.id}" aria-label="Ещё">•••</button>`
-    : `<button class="act" data-a="skip" data-id="${h.id}" aria-label="Пропустить">⏭</button>
-       <button class="act fail" data-a="fail" data-id="${h.id}" aria-label="Не сделано">✕</button>`;
-  return `<div class="card" style="--c:${h.color}" data-card="${h.id}">
-    <div class="emoji">${esc(h.emoji)}</div>
-    <div class="info"><div class="name">${esc(h.name)}</div>
-      <div class="meta">${streakLabel(h)}${chainDots(h, day)}<span>${numTxt}</span></div>${extra}</div>
-    <div class="acts">${side}${main}</div></div>`;
-}
-const PILL = { done: '✓ Сделано', skip: '⏭ Пропуск', fail: '✕ Не сделано' };
-function markedCard(h, day) {
-  const s = statusOf(day, h);
-  const v = h.type !== 'check' ? ` · ${valueOf(day, h)}/${h.target} ${esc(unitText(h))}` : '';
-  return `<button class="card" style="--c:${h.color}" data-a="change" data-id="${h.id}">
-    <div class="emoji">${esc(h.emoji)}</div>
-    <div class="info" style="text-align:left"><div class="name">${esc(h.name)}</div>
-      <div class="meta">${streakLabel(h)}<span>${v}</span></div></div>
-    <span class="pill ${s}">${PILL[s]}</span></button>`;
-}
-
-function renderToday() {
-  const day = curDay(), t = todayKey(), hs = active();
-  const pending = hs.filter(h => !statusOf(day, h));
-  const marked = hs.filter(h => statusOf(day, h));
-  const n = { done: 0, skip: 0, fail: 0 };
-  marked.forEach(h => n[statusOf(day, h)]++);
-  let html = levelBar();
-
-  html += `<div class="dayhead"><div><h1>${dayTitle(day)}</h1><div class="sub">${daySub(day)}</div></div>
-    <div class="daynav">
-      <button class="icon-btn" data-a="prevday" aria-label="Предыдущий день">‹</button>
-      <button class="icon-btn" data-a="nextday" aria-label="Следующий день" ${day >= t ? 'disabled' : ''}>›</button>
-    </div></div>`;
-
-  if (day !== t) html += `<div class="banner past"><div class="txt"><b>Отмечаешь прошедший день</b>Можно поправить, если забыл.</div><button class="btn sm" data-a="today">К сегодня</button></div>`;
-
-  if (isIOS() && !isStandalone() && !db.settings.installHintClosed) {
-    html += `<div class="banner"><div class="txt"><b>Установи на экран «Домой»</b>Safari → «Поделиться» ⬆︎ → «На экран Домой». Отмечай уже в установленном приложении: у Safari отдельное хранилище.</div><button class="icon-btn" data-a="hidehint" aria-label="Скрыть">✕</button></div>`;
-  }
-  if (needsBackup()) {
-    html += `<div class="banner warn"><div class="txt"><b>Сделай копию данных</b>Данные живут только на этом телефоне. Копия — одно касание.</div><button class="btn sm" data-a="export">Копия</button></div>`;
-  }
-
-  if (!hs.length) {
-    html += `<div class="empty"><div class="big">🌱</div><h2>Начнём с пары привычек</h2>
-      <p>Нажми на готовую или создай свою. Потом их можно поменять.</p>
-      <div class="suggest">${SUGGEST.map((s, i) => `<button data-a="suggest" data-i="${i}">${s.emoji} ${s.name}</button>`).join('')}</div>
-      <button class="btn primary" data-a="new">＋ Своя привычка</button></div>`;
-    view().innerHTML = html; return;
-  }
-
-  const frac = marked.length / hs.length;
-  const perfect = isPerfect(day);
-  const headline = pending.length === 0
-    ? (perfect ? 'Идеальный день!' : 'Всё отмечено')
-    : `Осталось ${pending.length} из ${hs.length}`;
-  html += `<div class="hero">
-    <div class="ring"><svg viewBox="0 0 84 84"><defs><linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3ddc97"/><stop offset="1" stop-color="#7c6cff"/></linearGradient></defs>
-      <circle class="track" cx="42" cy="42" r="34"/><circle class="fill" cx="42" cy="42" r="34" stroke-dasharray="${RING_LEN}" stroke-dashoffset="${RING_LEN * (1 - frac)}"/></svg>
-      <div class="num">${marked.length}/${hs.length}</div></div>
-    <div><h2>${headline}</h2>
-      <div class="chips">${n.done ? `<span class="chip done">✓ ${n.done}</span>` : ''}${n.skip ? `<span class="chip skip">⏭ ${n.skip}</span>` : ''}${n.fail ? `<span class="chip fail">✕ ${n.fail}</span>` : ''}${!marked.length ? '<span class="chip">Отметь первую — дзынь!</span>' : ''}</div>
-    </div></div>`;
-
-  if (pending.length) {
-    html += `<div class="section-title">Осталось</div><div class="list">${pending.map(h => pendingCard(h, day)).join('')}</div>`;
-  } else {
-    html += `<div class="alldone" style="margin-top:14px"><div class="big">${perfect ? '🏆' : '🎉'}</div>
-      <h2>${perfect ? 'Все привычки закрыты' : 'День отмечен'}</h2>
-      <p>${perfect ? `+${XP_PERFECT} XP за идеальный день. ` : ''}${perfectStreak() > 1 ? `Идеальных дней подряд: ${perfectStreak()}.` : 'Завтра продолжим цепочку.'}</p></div>`;
-  }
-  if (marked.length) {
-    html += `<div class="section-title">Отмечено · ${marked.length}<button data-a="togglemarked">${ui.showMarked ? 'Свернуть' : 'Показать'}</button></div>`;
-    if (ui.showMarked) html += `<div class="list marked">${marked.map(h => markedCard(h, day)).join('')}</div>`;
-  }
-  view().innerHTML = html;
-}
-
-/* ================== render: stats ================== */
-function trendHTML(now, prev) {
-  if (now == null || prev == null) return '<div class="t flat">нет сравнения</div>';
-  const d = Math.round((now - prev) * 100);
-  if (d === 0) return '<div class="t flat">= как раньше</div>';
-  return `<div class="t ${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'} ${Math.abs(d)}% к прошлым 30</div>`;
+/* Доля выполненных. Пропуски не считаются, пустые прошедшие дни считаются невыполненными. */
+function tally(hs, from, to) {
+  const t = todayKey(); let done = 0, all = 0;
+  hs.forEach(h => {
+    for (let d = from < h.start ? h.start : from; d <= to && d <= t; d = addDays(d, 1)) {
+      const s = st(d, h);
+      if (s === 'skip' || (d === t && !s)) continue;
+      all++; if (s === 'done') done++;
+    }
+  });
+  return all ? done / all : null;
 }
 const pct = r => r == null ? '—' : Math.round(r * 100) + '%';
 
-function heatmap(h) {
-  const t = todayKey();
-  const start = addDays(t, -dow(t) - 7 * 11); // понедельник 12 недель назад
-  let cells = '';
-  for (let i = 0; i < 84; i++) {
-    const d = addDays(start, i);
-    const cls = d > t ? 'future' : (d >= h.start ? (statusOf(d, h) || '') : '');
-    cells += `<i class="${cls}${d === t ? ' today' : ''}"></i>`;
-  }
-  return `<div class="heat" aria-label="Последние 12 недель">${cells}</div>`;
+/* ================== звук: синтезируется на месте ================== */
+const sfx = {
+  ctx: null,
+  play(notes) {
+    if (!db.settings.sound) return;
+    const C = window.AudioContext || window.webkitAudioContext; if (!C) return;
+    const c = this.ctx || (this.ctx = new C());
+    if (c.state !== 'running') c.resume();
+    notes.forEach(([f, at, dur, vol]) => {
+      const t = c.currentTime + at, o = c.createOscillator(), g = c.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + dur + 0.03);
+    });
+  },
+  ding() { this.play([[1175, 0, .5, .16], [2350, 0, .25, .05]]); },
+  bell() { this.play([[523, 0, 1.1, .2], [587, .07, 1.05, .14], [2093, 0, .6, .07], [2349, .07, .55, .05]]); },
+};
+function toast(text) {
+  const el = document.createElement('div'); el.className = 'toast'; el.textContent = text;
+  document.getElementById('toasts').append(el); setTimeout(() => el.remove(), 2600);
 }
 
+/* ================== журнал ================== */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const view = $('#view');
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const svg = p => `<svg viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
+const I = {
+  menu: svg('<path d="M4 7h16M4 12h16M4 17h16"/>'), plus: svg('<path d="M12 4v16M4 12h16"/>'),
+  ok: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>'), x: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
+  erase: svg('<path d="M9 19l-5-5 9-9 7 7-7 7zM8.5 9.5l7 7M9 19h11"/>'),
+  skip: svg('<path d="M4 14a8 8 0 0 1 14-4M19 4.5v6h-6"/><circle cx="12" cy="18" r="1"/>'),
+  broom: svg('<path d="M20 4l-8 8M9 9l6 6-3 5-8-8zM8 16l-2 1"/>'), grip: svg('<path d="M4 8h16M4 12h16M4 16h16"/>'),
+};
+// panel: {id, day, sticky}; swept — отмеченные привычки, убранные из списка
+const ui = { tab: 'journal', week: monday(todayKey()), panel: null, filter: 'today', tag: null, swept: new Set() };
+const filterDay = () => ui.filter === 'today' ? todayKey() : ui.filter === 'yesterday' ? addDays(todayKey(), -1) : null;
+const tagged = () => active().filter(h => !ui.tag || h.tags.includes(ui.tag));
+const shown = () => { const d = filterDay(); return tagged().filter(h => !d || !st(d, h) || !ui.swept.has(h.id)); };
+const sweepMarked = () => { const d = filterDay(); if (d) tagged().forEach(h => st(d, h) && ui.swept.add(h.id)); };
+
+const STATE = { done: 'сделано', fail: 'не сделано', skip: 'пропуск' };
+function cellClass(h, d, ch) {
+  const link = h.chain !== false && ch.len >= 3 && ch.days.has(d);
+  return `cell ${st(d, h) || ''}${link ? ' link' : ''}${link && ch.last === d ? ' last' : ''}${d > todayKey() ? ' future' : ''}`;
+}
+function rowHTML(h) {
+  const ch = chainOf(h);
+  return `<section class="row" data-row="${h.id}"><div class="row-head"><strong>${esc(h.name)}</strong>
+    ${h.type !== 'check' ? `<span class="goal">${h.target} ${esc(unit(h))}</span>` : ''}<span class="chain"></span></div>
+    <div class="cells">${weekOf(ui.week).map(d => `<button data-a="cell" data-id="${h.id}" data-d="${d}" class="${cellClass(h, d, ch)}"><span></span></button>`).join('')}</div>
+    <div class="drawer"><div></div></div></section>`;
+}
+function renderJournal() {
+  const hs = active(), rows = shown(), t = todayKey();
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent), app = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  const lb = db.settings.lastBackup;
+  const stale = hs.length && (lb ? lb <= addDays(t, -7) : Object.keys(db.log).length >= 5);
+  let banner = '';
+  if (ios && !app && !db.settings.installHintClosed) banner = `<div class="banner"><p>Чтобы поставить приложение: «Поделиться» → «На экран Домой». Отмечай уже в нём.</p><button class="btn soft" data-a="hidehint">Скрыть</button></div>`;
+  else if (stale) banner = `<div class="banner"><p>Пора сохранить копию данных</p><button class="btn" data-a="export">Сохранить</button></div>`;
+  const body = rows.length ? rows.map(rowHTML).join('')
+    : hs.length ? `<div class="empty"><h2>Здесь всё отмечено</h2><p>Осталось только отдыхать.</p><button class="btn soft" data-a="showall">Показать все привычки</button></div>`
+    : `<div class="empty"><h2>Пока нет привычек</h2><p>Добавь первую и отмечай её каждый день.</p><button class="btn" data-a="new">Новая привычка</button></div>`;
+  view.innerHTML = `<header class="top"><button class="round" data-a="manage" aria-label="Список привычек">${I.menu}</button>
+    <div><label class="date"><span></span><input type="date" max="${t}" aria-label="Выбрать дату"></label><div class="wbar" role="img"><i class="g"></i><i class="r"></i></div></div>
+    <button class="round" data-a="new" aria-label="Новая привычка">${I.plus}</button></header>
+    <div id="slide"><div class="week">${weekOf(ui.week).map((d, i) => `<button data-a="day" data-d="${d}" class="${i > 4 ? 'we' : ''}${d === t ? ' today' : ''}" ${d > t ? 'disabled' : ''}><small>${WD[i]}</small><b>${toDate(d).getDate()}</b></button>`).join('')}</div>
+    <div class="filters"></div>${banner}<div id="rows">${body}</div></div>`;
+  if (ui.panel && !rows.some(h => h.id === ui.panel.id)) ui.panel = null;
+  refresh();
+}
+/* Меняет классы на месте, чтобы цвета и точки переходили плавно. */
+function refresh() {
+  if (ui.tab !== 'journal') return;
+  const t = todayKey(), p = ui.panel, week = weekOf(ui.week);
+  $('.date span').textContent = (p ? (p.day === t ? 'Сегодня' : p.day === addDays(t, -1) ? 'Вчера' : `${WD_FULL[dow(p.day)]}, ${short(p.day)} ${p.day.slice(0, 4)}`)
+    : ui.week === monday(t) ? 'Эта неделя' : `${short(week[0])} – ${short(week[6])}`) + ' ▾';
+  $$('.week button').forEach(b => b.classList.toggle('sel', !!p && b.dataset.d === p.day));
+  let g = 0, r = 0, all = 0;
+  tagged().forEach(h => week.forEach(d => { const s = st(d, h); if (d > t || s === 'skip') return; all++; if (s === 'done') g++; if (s === 'fail') r++; }));
+  $('.wbar .g').style.width = (all ? g / all * 100 : 0) + '%';
+  $('.wbar .r').style.width = (all ? r / all * 100 : 0) + '%';
+  $('.wbar').setAttribute('aria-label', `За неделю сделано ${g} из ${all}`);
+
+  const tags = [...new Set(active().flatMap(h => h.tags))];
+  const left = d => tagged().filter(h => !st(d, h)).length;
+  const y = left(addDays(t, -1)), fd = filterDay();
+  const broom = fd && shown().some(h => st(fd, h));
+  const html = active().length ? `<div class="tags">${tags.map(x => `<button class="tag ${x === ui.tag ? 'on' : ''}" data-a="tag" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+    ${y || ui.filter === 'yesterday' ? `<button class="pill ${ui.filter === 'yesterday' ? 'on' : ''}" data-a="filter" data-v="yesterday">${y}<small>Вчера</small></button>` : ''}
+    <button class="pill ${ui.filter === 'today' ? 'on' : ''}" data-a="filter" data-v="today">${left(t)}<small>Сегодня</small></button>
+    ${broom ? `<button class="pill broom" data-a="sweep" aria-label="Убрать отмеченные">${I.broom}</button>` : ''}` : '';
+  const f = $('.filters');
+  if (f.dataset.h !== html) {
+    const x = $('.tags') ? $('.tags').scrollLeft : 0;
+    f.innerHTML = html; f.dataset.h = html;
+    if ($('.tags')) $('.tags').scrollLeft = x;
+  }
+
+  $$('[data-row]').forEach(row => {
+    const h = byId(row.dataset.row), ch = chainOf(h), badge = $('.chain', row), on = h.chain !== false && ch.len >= 3;
+    badge.classList.toggle('on', on); badge.textContent = on ? ch.len : '';
+    $$('.cell', row).forEach(c => {
+      const d = c.dataset.d, v = entry(d, h).v;
+      c.className = cellClass(h, d, ch);
+      c.firstChild.textContent = v && !c.classList.contains('link') ? v : '';
+      c.setAttribute('aria-label', `${h.name}, ${short(d)}: ${STATE[st(d, h)] || 'не отмечено'}`);
+    });
+    drawPanel(row, h);
+  });
+}
+const key = (s, cls, icon, label) => `<button class="key ${cls}" data-a="mark" data-s="${s}"><span>${icon}</span>${label}</button>`;
+function drawPanel(row, h) {
+  const dr = $('.drawer', row), p = ui.panel, open = !!p && p.id === h.id;
+  if (open && !$('.keys', dr)) {
+    dr.firstChild.innerHTML = `<div class="keys"><div class="ptr"><i></i></div>
+      ${h.type !== 'check' ? `<div class="amount"><button data-a="step" data-n="-1" aria-label="Меньше">−</button><label><input inputmode="decimal" data-amount aria-label="Сколько сделано">из ${h.target} ${esc(unit(h))}</label><button data-a="step" data-n="1" aria-label="Больше">+</button></div>` : ''}
+      <div class="kgrid">${key('', 'erase', I.erase, 'Стереть')}${key('done', 'yes', I.ok, 'Да')}${key('fail', 'no', I.x, 'Нет')}${key('skip', '', I.skip, 'Пропуск')}</div></div>`;
+    dr.offsetHeight; // запускает анимацию раскрытия
+  }
+  dr.classList.toggle('open', open); dr.inert = !open;
+  if (!open) return;
+  $('.ptr', dr).classList.toggle('dark', p.sticky);
+  $('.ptr i', dr).style.transform = `translateX(${dow(p.day) * 100}%)`;
+  const a = $('[data-amount]', dr);
+  if (a) a.value = entry(p.day, h).v || 0;
+}
+/* Новая панель закрывается после отметки. Если перейти в ней на другой день, остаётся открытой. */
+function openPanel(id, day) {
+  if (day > todayKey()) return;
+  const p = ui.panel;
+  if (p && p.id === id && p.day === day) return closed();
+  ui.panel = { id, day, sticky: !!p && p.id === id };
+  refresh();
+}
+function closed() { ui.panel = null; refresh(); if (db.settings.autoHide) setTimeout(sweep, 450); }
+function change(k, h, patch) {
+  const was = st(k, h), len = chainOf(h).len;
+  setEntry(k, h, patch); save();
+  if (st(k, h) !== 'done' || was === 'done') return;
+  const n = chainOf(h).len;
+  if (h.chain !== false && n >= 3 && n > len) sfx.bell(); else sfx.ding();
+}
+function setAmount(v) {
+  const p = ui.panel, h = byId(p.id), s = st(p.day, h);
+  v = Math.max(0, round(v) || 0);
+  change(p.day, h, { v, s: v >= h.target ? 'done' : s === 'done' ? null : s });
+  refresh();
+}
+function sweep() {
+  const d = filterDay();
+  if (!d || ui.tab !== 'journal' || ui.panel) return;
+  const gone = shown().filter(h => st(d, h)).map(h => $(`[data-row="${h.id}"]`)).filter(Boolean);
+  if (!gone.length) return;
+  gone.forEach(r => { r.style.height = r.offsetHeight + 'px'; r.offsetHeight; r.classList.add('gone'); r.style.height = 0; });
+  sweepMarked();
+  setTimeout(() => { if (ui.tab === 'journal') renderJournal(); }, 330);
+}
+function goWeek(n) {
+  const w = addDays(ui.week, n * 7);
+  if (w > monday(todayKey())) return;
+  ui.panel = null;
+  $('#slide').className = n < 0 ? 'out-r' : 'out-l';
+  setTimeout(() => {
+    if (ui.tab !== 'journal') return;
+    ui.week = w; renderJournal(); $('#slide').className = n < 0 ? 'in-r' : 'in-l';
+  }, 140);
+}
+
+/* ================== статистика и настройки ================== */
 function renderStats() {
   const hs = active(), t = todayKey();
-  let html = `<h1 class="screen-title">Статистика</h1>`;
-  if (!hs.length) { html += `<div class="empty"><div class="big">📊</div><h2>Пока пусто</h2><p>Добавь привычки и отметь несколько дней — здесь появятся серии и проценты.</p></div>`; view().innerHTML = html; return; }
-
-  const from30 = addDays(t, -29), prevFrom = addDays(t, -59), prevTo = addDays(t, -30);
-  const r30 = rateAll(from30, t), rPrev = rateAll(prevFrom, prevTo);
-  const perfect30 = perfectInRange(from30, t);
-  let totalDone = 0;
-  for (const d in db.log) for (const id in db.log[d]) if (db.log[d][id].s === 'done') totalDone++;
-
-  html += `<div class="tiles">
-    <div class="tile"><div class="v">${pct(r30)}</div><div class="l">выполнение за 30 дней</div>${trendHTML(r30, rPrev)}</div>
-    <div class="tile"><div class="v">${perfect30}</div><div class="l">идеальных дней из 30</div><div class="t flat">подряд: ${perfectStreak()}</div></div>
-    <div class="tile"><div class="v">${totalDone}</div><div class="l">всего отметок ✓</div><div class="t flat">${levelOf(xpTotal()).title}</div></div>
-  </div>`;
-
-  // слабый день недели за 12 недель
-  const wd = Array.from({ length: 7 }, () => ({ done: 0, den: 0 }));
-  for (let x = addDays(t, -83); x <= t; x = addDays(x, 1)) {
+  if (!hs.length) { view.innerHTML = '<div class="page"><h1>Статистика</h1><div class="empty">Появится после первых отметок.</div></div>'; return; }
+  const now = tally(hs, addDays(t, -29), t), prev = tally(hs, addDays(t, -59), addDays(t, -30));
+  const diff = now == null || prev == null ? null : Math.round((now - prev) * 100);
+  const wd = WD.map((_, i) => {
+    let done = 0, all = 0;
     hs.forEach(h => {
-      if (x < h.start) return;
-      const s = statusOf(x, h);
-      if (s === 'skip' || (x === t && s == null)) return;
-      wd[dow(x)].den++; if (s === 'done') wd[dow(x)].done++;
+      for (let d = addDays(monday(t), i - 77); d <= t; d = addDays(d, 7)) {
+        const s = st(d, h);
+        if (d < h.start || s === 'skip' || (d === t && !s)) continue;
+        all++; if (s === 'done') done++;
+      }
     });
-  }
-  const rates = wd.map(w => w.den >= 3 ? w.done / w.den : null);
-  const known = rates.filter(r => r != null);
-  let weak = -1;
-  if (known.length >= 4) { const min = Math.min(...known); if (Math.max(...known) - min >= 0.1) weak = rates.indexOf(min); }
-  html += `<div class="section-title">По дням недели · 12 недель</div><div class="panel">
-    <div class="wdbars">${rates.map((r, i) => `<div class="wdbar ${r == null ? 'na' : ''} ${i === weak ? 'weak' : ''}">
-      <span class="p">${r == null ? '' : Math.round(r * 100) + '%'}</span>
-      <div class="col" style="height:${r == null ? 4 : Math.max(4, r * 80)}px"></div><span class="d">${WD[i]}</span></div>`).join('')}</div>
-    <p>${weak >= 0 ? `Чаще всего срываешься в <b>${WD_ACC[weak]}</b>. Подстрахуй этот день заранее.` : known.length >= 4 ? 'Дни недели ровные — слабого места нет.' : 'Нужно ещё пару недель отметок, чтобы увидеть слабый день.'}</p></div>`;
-
-  html += `<div class="section-title">Привычки · нажми для календаря</div><div class="list">`;
-  hs.forEach(h => {
-    const st = streaks(h), r = tally(h, from30, t);
-    html += `<button class="hcard" style="--c:${h.color}" data-a="detail" data-id="${h.id}">
-      <div class="hcard-top"><div class="emoji">${esc(h.emoji)}</div><div class="name">${esc(h.name)}</div><span>›</span></div>
-      <div class="hstats"><div><b>🔥 ${st.cur}</b><span>серия сейчас</span></div><div><b>🏆 ${st.best}</b><span>лучшая серия</span></div><div><b>${pct(r.den ? r.done / r.den : null)}</b><span>за 30 дней</span></div></div>
-      ${heatmap(h)}</button>`;
+    return all >= 3 ? done / all : null;
   });
-  html += `</div><div class="legend"><span style="--b:var(--accent)">сделано</span><span style="--b:var(--skip)">пропуск</span><span style="--b:var(--fail)">не сделано</span><span style="--b:rgba(255,255,255,.1)">не отмечено</span></div>`;
-  view().innerHTML = html;
+  const known = wd.filter(x => x != null), low = Math.min(...known);
+  const weak = known.length > 3 && Math.max(...known) - low >= .1 ? WD[wd.indexOf(low)] : null;
+  view.innerHTML = `<div class="page"><h1>Статистика</h1><div class="tiles">
+    <div><b>${pct(now)}</b>выполнено за 30 дней</div>
+    <div><b>${diff == null ? '—' : (diff > 0 ? '+' : '') + diff}</b>п.п. к прошлым 30 дням</div>
+    <div><b>${Math.max(...hs.map(h => chainOf(h).len))}</b>самая длинная серия сейчас</div></div>
+    <h2>По дням недели, 12 недель</h2>${wd.map((r, i) => `<div class="meter"><span>${WD[i]}</span><i><i style="width:${(r || 0) * 100}%"></i></i><b>${pct(r)}</b></div>`).join('')}
+    <p class="note">${weak ? `Самый слабый день: ${weak}.` : 'Слабый день пока не выделяется.'}</p>
+    <h2>Привычки и текущие серии</h2>${hs.map(h => `<button class="stat" data-a="detail" data-id="${h.id}"><strong><span>${esc(h.name)}</span><span>${chainOf(h).len}</span></strong><p>Лучшая серия ${bestOf(h)} · за 30 дней ${pct(tally([h], addDays(t, -29), t))}</p></button>`).join('')}</div>`;
+}
+function renderSetup() {
+  const s = db.settings;
+  const sw = (k, name, sub) => `<button class="line" data-a="toggle" data-k="${k}" role="switch" aria-checked="${!!s[k]}"><span>${name}<small>${sub}</small></span><i class="switch ${s[k] ? 'on' : ''}"></i></button>`;
+  view.innerHTML = `<div class="page"><h1>Настройки</h1><div class="group">${sw('sound', 'Звук', 'Не слышен в беззвучном режиме')}${sw('autoHide', 'Сразу убирать отмеченные', 'Иначе их убирает кнопка с метлой')}</div>
+    <h2>Копия данных</h2><div class="group"><button class="line" data-a="export"><span>Сохранить копию<small>${s.lastBackup ? 'Последняя: ' + short(s.lastBackup) : 'Ещё не делалась'}</small></span></button>
+    <button class="line" data-a="import"><span>Восстановить из копии<small>Заменит текущие данные</small></span></button></div>
+    <p class="note">Отметки хранятся только на этом телефоне. Если удалить иконку, они удалятся вместе с ней.</p></div>`;
+}
+function render() {
+  $$('.tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
+  ({ journal: renderJournal, stats: renderStats, setup: renderSetup })[ui.tab]();
 }
 
-/* ================== render: habits ================== */
-function typeLine(h) {
-  if (h.type === 'check') return TYPES.check;
-  return `${TYPES[h.type]} · цель ${h.target} ${unitText(h)}`;
+/* ================== листы ================== */
+const stack = [];
+const cur = () => stack[stack.length - 1].data;
+function redraw() { const s = stack[stack.length - 1]; if (s) s.el.firstChild.innerHTML = s.draw(s.data); }
+function push(draw, data) {
+  const el = document.createElement('div');
+  el.className = 'layer'; el.innerHTML = '<div class="sheet" role="dialog" aria-modal="true"></div>';
+  $('#sheets').append(el); stack.push({ el, draw, data }); redraw();
 }
-function renderHabits() {
-  const hs = active(), ar = archived();
-  let html = `<h1 class="screen-title">Привычки</h1>`;
-  html += `<button class="btn primary block" data-a="new">＋ Новая привычка</button>`;
-  if (hs.length) {
-    html += `<div class="section-title">Активные · ${hs.length}</div><div class="list">`;
-    hs.forEach((h, i) => {
-      html += `<div class="row" style="--c:${h.color}"><div class="emoji" style="background:color-mix(in srgb, ${h.color} 22%, transparent)">${esc(h.emoji)}</div>
-        <div class="info"><div class="name">${esc(h.name)}</div><div class="type">${typeLine(h)}</div></div>
-        <button class="icon-btn" data-a="up" data-id="${h.id}" aria-label="Выше" ${i === 0 ? 'disabled' : ''}>↑</button>
-        <button class="icon-btn" data-a="down" data-id="${h.id}" aria-label="Ниже" ${i === hs.length - 1 ? 'disabled' : ''}>↓</button>
-        <button class="icon-btn" data-a="edit" data-id="${h.id}" aria-label="Изменить">✎</button></div>`;
-    });
-    html += `</div>`;
-  }
-  if (ar.length) {
-    html += `<div class="section-title">Архив · ${ar.length}</div><div class="list">`;
-    ar.forEach(h => {
-      html += `<div class="row"><div class="emoji" style="background:var(--surface-2)">${esc(h.emoji)}</div>
-        <div class="info"><div class="name">${esc(h.name)}</div><div class="type">История сохранена</div></div>
-        <button class="btn sm" data-a="restore" data-id="${h.id}">Вернуть</button>
-        <button class="icon-btn" data-a="purge" data-id="${h.id}" aria-label="Удалить навсегда">🗑</button></div>`;
-    });
-    html += `</div>`;
-  }
-  const lb = db.settings.lastBackup;
-  html += `<div class="section-title">Настройки и копия</div><div class="list settings">
-    <div class="row"><div class="info"><div class="name">Звук «дзынь»</div><div class="type">На iPhone не слышно в беззвучном режиме</div></div>
-      <button class="switch ${db.settings.sound ? 'on' : ''}" data-a="sound" role="switch" aria-checked="${db.settings.sound}" aria-label="Звук"></button></div>
-    <div class="row"><div class="info"><div class="name">Сохранить копию</div><div class="type">${lb ? 'Последняя: ' + daySub(lb) : 'Ещё не делалась'}</div></div>
-      <button class="btn sm" data-a="export">Экспорт</button></div>
-    <div class="row"><div class="info"><div class="name">Восстановить из копии</div><div class="type">Заменит текущие данные</div></div>
-      <button class="btn sm" data-a="import">Импорт</button></div>
-  </div>
-  <p class="note">Данные хранятся только на этом устройстве, без аккаунта и интернета. Раз в неделю сохраняй копию в «Файлы» — если телефон потеряется или приложение удалится, из неё всё восстановится.</p>`;
-  view().innerHTML = html;
+function pop() {
+  const s = stack.pop(); if (!s) return;
+  s.el.classList.add('bye'); setTimeout(() => s.el.remove(), 300);
+  redraw(); render();
+}
+const seg = (a, opts, now) => `<div class="seg">${opts.map(([v, l]) => `<button data-a="${a}" data-v="${v}" class="${v === now ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+
+function manageSheet(d) {
+  const list = d.arch ? db.habits.filter(h => h.archived) : active();
+  return `<div class="bar"><button class="round ok" data-a="close" aria-label="Готово">${I.ok}</button>${seg('arch', [['', 'Активные'], ['1', 'Архив']], d.arch)}<button class="round" data-a="new" aria-label="Новая привычка">${I.plus}</button></div>
+    <h2>Привычки</h2><div class="group">${list.map(h => d.arch
+      ? `<div class="item"><span class="name" style="padding-left:16px">${esc(h.name)}</span><button class="btn soft" data-a="restore" data-id="${h.id}">Вернуть</button><button class="btn soft" data-a="purge" data-id="${h.id}">Удалить</button></div>`
+      : `<div class="item" data-id="${h.id}"><button class="del" data-a="archive" data-id="${h.id}" aria-label="Убрать в архив"><i></i></button><button class="name" data-a="edit" data-id="${h.id}">${esc(h.name)}<small>${esc([TYPES[h.type], ...h.tags].join(' · '))}</small></button><span class="grip" data-grip>${I.grip}</span></div>`).join('')}</div>
+    ${list.length ? '' : '<p class="note">Здесь пусто.</p>'}${d.arch ? '' : '<p class="note">Красная кнопка убирает привычку в архив. История сохраняется.</p>'}`;
+}
+function formSheet(d) {
+  const f = (k, label, ph, extra = '') => `<div class="field"><label for="f-${k}">${label}</label><input class="r" id="f-${k}" data-f="${k}" value="${esc(d[k] || '')}" placeholder="${ph}" maxlength="20" autocomplete="off" ${extra}></div>`;
+  return `<div class="bar"><button class="round" data-a="close" aria-label="Закрыть">${I.x}</button><span>${d.id ? 'Привычка' : 'Новая привычка'}</span><button class="round ok" data-a="saveform" aria-label="Сохранить">${I.ok}</button></div>
+    <div class="group"><div class="field"><input data-f="name" value="${esc(d.name)}" placeholder="Название" maxlength="60" autocomplete="off" aria-label="Название"><button data-a="ideas">Идеи</button></div>
+    ${d.ideas ? `<div class="wrap">${IDEAS.map(x => `<button class="tag" data-a="idea" data-v="${x}">${x}</button>`).join('')}</div>` : ''}</div>
+    <h2>Как отмечать</h2><div class="group">${seg('type', Object.entries(TYPES), d.type)}
+    ${d.type !== 'check' ? f('target', 'Цель на день', '', 'inputmode="decimal"') : ''}${d.type === 'number' ? f('unit', 'Единица', 'стаканов') : ''}</div>
+    <h2>Метки</h2><div class="group wrap">${[...new Set([...TAGS, ...db.habits.flatMap(h => h.tags), ...d.tags])].map(x => `<button class="tag ${d.tags.includes(x) ? 'on' : ''}" data-a="ftag" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+    <p class="note">По меткам можно фильтровать журнал.</p>
+    <div class="group"><button class="line" data-a="fchain" role="switch" aria-checked="${d.chain !== false}"><span>Серии</span><i class="switch ${d.chain !== false ? 'on' : ''}"></i></button></div>
+    <p class="note">Серия видна с 3 зелёных дней подряд. Пропуск её не прерывает. Если не отмечать 3 дня, она скроется, пока не заполнишь их.</p>
+    <h2>Описание</h2><div class="group"><textarea data-f="note" maxlength="500" aria-label="Описание">${esc(d.note || '')}</textarea></div>`;
+}
+function detailSheet(d) {
+  const h = byId(d.id), t = todayKey(), [y, m] = d.month.split('-').map(Number), first = d.month + '-01';
+  const mark = { done: '✓', fail: '✕', skip: '–' };
+  const cells = Array.from({ length: new Date(y, m, 0).getDate() }, (_, i) => {
+    const k = `${d.month}-${pad(i + 1)}`, s = st(k, h);
+    return `<button class="${s || ''}" data-a="cal" data-d="${k}" ${k > t ? 'disabled' : ''}>${i + 1}<small>${mark[s] || ''}</small></button>`;
+  }).join('');
+  return `<div class="bar"><button class="round" data-a="close" aria-label="Закрыть">${I.x}</button><span>${esc(h.name)}</span></div>
+    <div class="tiles"><div style="background:#fff"><b>${chainOf(h).len}</b>серия сейчас</div><div style="background:#fff"><b>${bestOf(h)}</b>лучшая серия</div><div style="background:#fff"><b>${pct(tally([h], h.start, t))}</b>за всё время</div></div>
+    <div class="cal-h"><button class="round" data-a="month" data-n="-1" aria-label="Прошлый месяц">‹</button><strong>${MONTHS[m - 1]} ${y}</strong><button class="round" data-a="month" data-n="1" aria-label="Следующий месяц">›</button></div>
+    <div class="cal">${WD.map(w => `<span>${w}</span>`).join('')}${'<span></span>'.repeat(dow(first))}${cells}</div>
+    <p class="note">✓ сделано, ✕ не сделано, – пропуск. Нажимай на день, чтобы поменять отметку.</p>${h.note ? `<h2>Описание</h2><p class="note">${esc(h.note)}</p>` : ''}`;
 }
 
-/* ================== sheets ================== */
-const sheetWrap = () => document.getElementById('sheet');
-let sheetState = null;
-function openSheet(html, state) {
-  const el = sheetWrap().querySelector('.sheet');
-  const keep = !sheetWrap().hidden && sheetState && state && sheetState.kind === state.kind ? el.scrollTop : 0;
-  sheetState = state || null;
-  el.innerHTML = html;
-  sheetWrap().hidden = false;
-  el.scrollTop = keep;
-}
-function closeSheet() { sheetWrap().hidden = true; sheetState = null; render(); }
-
-function editSheet(h) {
-  const isNew = !h;
-  const d = h ? { ...h } : { id: null, name: '', emoji: EMOJI[0], color: COLORS[db.habits.length % COLORS.length], type: 'check', target: 1, unit: '', step: 1 };
-  if (d.type === 'time' && !h) d.target = 20;
-  sheetState = { kind: 'edit', d };
-  drawEdit(isNew);
-}
-function drawEdit(isNew) {
-  const d = sheetState.d;
-  const html = `<h3>${isNew ? 'Новая привычка' : 'Изменить привычку'}</h3>
-    <div class="field"><label for="f-name">Название</label><input id="f-name" class="input" maxlength="40" value="${esc(d.name)}" placeholder="Например, зарядка" autocomplete="off"></div>
-    <div class="field"><label>Иконка</label><div class="emoji-grid">${EMOJI.map(e => `<button data-a="pick-emoji" data-v="${e}" class="${e === d.emoji ? 'on' : ''}">${e}</button>`).join('')}</div>
-      <input id="f-emoji" class="input" style="margin-top:8px" maxlength="8" placeholder="или свой эмодзи" value="${EMOJI.includes(d.emoji) ? '' : esc(d.emoji)}"></div>
-    <div class="field"><label>Цвет</label><div class="colors">${COLORS.map(c => `<button data-a="pick-color" data-v="${c}" style="--b:${c}" class="${c === d.color ? 'on' : ''}" aria-label="Цвет"></button>`).join('')}</div></div>
-    <div class="field"><label>Как отмечать</label><div class="seg">${Object.keys(TYPES).map(k => `<button data-a="pick-type" data-v="${k}" class="${k === d.type ? 'on' : ''}">${TYPES[k]}</button>`).join('')}</div></div>
-    ${d.type === 'number' ? `<div class="field two"><div><label for="f-target">Цель в день</label><input id="f-target" class="input" type="number" inputmode="decimal" min="1" value="${d.target}"></div>
-      <div><label for="f-unit">Единица</label><input id="f-unit" class="input" maxlength="12" placeholder="стаканов" value="${esc(d.unit || '')}"></div></div>` : ''}
-    ${d.type === 'time' ? `<div class="field"><label for="f-target">Цель в день, минут</label><input id="f-target" class="input" type="number" inputmode="numeric" min="1" value="${d.target}"></div>` : ''}
-    <div class="sheet-actions">
-      <button class="btn primary block" data-a="save-habit">${isNew ? 'Добавить' : 'Сохранить'}</button>
-      ${!isNew ? `<button class="btn block danger" data-a="archive" data-id="${d.id}">Убрать в архив</button>` : ''}
-      <button class="btn block" data-a="close">Отмена</button></div>`;
-  openSheet(html, sheetState);
-  if (isNew) setTimeout(() => { const i = document.getElementById('f-name'); if (i && innerWidth > 700) i.focus(); }, 50);
-}
-function readEditFields() {
-  const d = sheetState.d;
-  const n = document.getElementById('f-name'); if (n) d.name = n.value.trim();
-  const e = document.getElementById('f-emoji');
-  if (e && e.value.trim()) d.emoji = firstGrapheme(e.value.trim());
-  const t = document.getElementById('f-target'); if (t) d.target = Math.max(1, parseFloat(t.value) || 1);
-  const u = document.getElementById('f-unit'); if (u) d.unit = u.value.trim();
-}
-function firstGrapheme(s) {
-  if (window.Intl && Intl.Segmenter) { const it = new Intl.Segmenter('ru', { granularity: 'grapheme' }).segment(s)[Symbol.iterator]().next(); return it.value ? it.value.segment : s; }
-  return Array.from(s)[0];
-}
-function saveHabit() {
-  readEditFields();
-  const d = sheetState.d;
-  if (!d.name) { toast('Напиши название'); return; }
-  if (d.type === 'check') d.target = 1;
-  if (d.id) {
-    const h = byId(d.id);
-    Object.assign(h, { name: d.name, emoji: d.emoji, color: d.color, type: d.type, target: d.target, unit: d.unit });
-    toast('Сохранено');
-  } else {
-    const h = { id: uid(), name: d.name, emoji: d.emoji, color: d.color, type: d.type, target: d.target, unit: d.unit, start: todayKey(), order: db.habits.length ? Math.max(...db.habits.map(x => x.order)) + 1 : 0 };
-    db.habits.push(h);
-    sfx.tick(); toast(`${h.emoji} Привычка добавлена`);
-  }
-  save(); closeSheet();
-}
-
-function changeSheet(h) {
-  const day = curDay(), s = statusOf(day, h);
-  let html = `<h3><span class="emoji" style="--c:${h.color};width:38px;height:38px;font-size:20px;background:color-mix(in srgb, ${h.color} 22%, transparent)">${esc(h.emoji)}</span>${esc(h.name)}</h3>`;
-  if (h.type !== 'check') {
-    const v = valueOf(day, h);
-    html += `<div class="stepper"><button class="icon-btn" data-a="minus" data-id="${h.id}" aria-label="Меньше">−</button>
-      <div class="val">${v}<small>из ${h.target} ${esc(unitText(h))}</small></div>
-      <button class="icon-btn" data-a="plus" data-id="${h.id}" aria-label="Больше">+</button></div>`;
-  }
-  html += `<div class="choice">
-    ${h.type === 'check' ? `<button data-a="set" data-s="done" data-id="${h.id}" class="${s === 'done' ? 'cur' : ''}"><span class="dot" style="background:${h.color}">✓</span>Сделано</button>` : ''}
-    <button data-a="set" data-s="skip" data-id="${h.id}" class="${s === 'skip' ? 'cur' : ''}"><span class="dot" style="background:var(--skip);color:#fff">⏭</span>Пропустить — серия не сбивается</button>
-    <button data-a="set" data-s="fail" data-id="${h.id}" class="${s === 'fail' ? 'cur' : ''}"><span class="dot" style="background:var(--fail);color:#fff">✕</span>Не сделано — серия сбивается</button>
-    ${s || valueOf(day, h) ? `<button data-a="set" data-s="clear" data-id="${h.id}"><span class="dot" style="background:var(--surface-3);color:#fff">↺</span>Снять отметку</button>` : ''}
-  </div><div class="sheet-actions" style="margin-top:12px"><button class="btn block" data-a="close">Готово</button></div>`;
-  openSheet(html, { kind: 'change', id: h.id });
-}
-
-function detailSheet(h, month) {
-  const t = todayKey();
-  month = month || t.slice(0, 7);
-  const [y, m] = month.split('-').map(Number);
-  const first = `${month}-01`;
-  const dim = new Date(y, m, 0).getDate();
-  const st = streaks(h), all = tally(h, h.start, t), r30 = tally(h, addDays(t, -29), t);
-  let cal = WD.map(w => `<div class="wd">${w}</div>`).join('');
-  for (let i = 0; i < dow(first); i++) cal += '<div class="pad"></div>';
-  for (let d = 1; d <= dim; d++) {
-    const k = `${month}-${pad(d)}`;
-    const s = statusOf(k, h);
-    cal += `<button class="${s || ''}${k === t ? ' today' : ''}" data-a="calday" data-id="${h.id}" data-k="${k}" ${k > t ? 'disabled' : ''}>${d}</button>`;
-  }
-  const prevM = keyOf(new Date(y, m - 2, 1)).slice(0, 7), nextM = keyOf(new Date(y, m, 1)).slice(0, 7);
-  const html = `<h3><span class="emoji" style="width:38px;height:38px;font-size:20px;background:color-mix(in srgb, ${h.color} 22%, transparent)">${esc(h.emoji)}</span>${esc(h.name)}</h3>
-    <div class="hstats"><div><b>🔥 ${st.cur}</b><span>серия сейчас</span></div><div><b>🏆 ${st.best}</b><span>лучшая серия</span></div><div><b>${pct(r30.den ? r30.done / r30.den : null)}</b><span>за 30 дней</span></div>
-      <div><b>${all.done}</b><span>всего сделано</span></div><div><b>${all.skip}</b><span>пропусков</span></div><div><b>${pct(all.den ? all.done / all.den : null)}</b><span>за всё время</span></div></div>
-    <div class="cal-head"><button class="icon-btn" data-a="calmonth" data-id="${h.id}" data-m="${prevM}" aria-label="Прошлый месяц">‹</button>
-      <b>${MONTHS[m - 1]} ${y}</b>
-      <button class="icon-btn" data-a="calmonth" data-id="${h.id}" data-m="${nextM}" aria-label="Следующий месяц" ${nextM > t.slice(0, 7) ? 'disabled' : ''}>›</button></div>
-    <div class="cal" style="--c:${h.color}">${cal}</div>
-    <p class="note">Нажми на день, чтобы поменять отметку: сделано → пропуск → не сделано → пусто.</p>
-    <div class="sheet-actions" style="margin-top:12px"><button class="btn block" data-a="close">Закрыть</button></div>`;
-  openSheet(html, { kind: 'detail', id: h.id, month });
-}
-
-/* ================== backup ================== */
-function needsBackup() {
-  if (!db.habits.length) return false;
-  const daysLogged = Object.keys(db.log).length;
-  const lb = db.settings.lastBackup;
-  if (!lb) return daysLogged >= 5;
-  return lb <= addDays(todayKey(), -7);
-}
+/* ================== копия данных ================== */
 async function exportData() {
   const name = `privychki-${todayKey()}.json`;
-  const text = JSON.stringify({ app: 'habit-tracker', exportedAt: new Date().toISOString(), data: db }, null, 1);
-  const blob = new Blob([text], { type: 'application/json' });
-  const done = () => { db.settings.lastBackup = todayKey(); save(); toast('💾 Копия сохранена'); render(); };
-  try {
-    const file = new File([blob], name, { type: 'application/json' });
-    if (navigator.canShare && navigator.canShare({ files: [file] }) && /iPhone|iPad|Android/i.test(navigator.userAgent)) {
-      await navigator.share({ files: [file], title: 'Копия привычек' });
-      done(); return;
-    }
-  } catch (e) { if (e && e.name === 'AbortError') return; }
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob); a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  done();
+  const file = new File([JSON.stringify({ app: 'habit-tracker', data: db })], name, { type: 'application/json' });
+  if (/iPhone|iPad|Android/i.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); } catch (e) { if (e.name !== 'AbortError') toast('Не удалось сохранить копию'); return; }
+  } else {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  db.settings.lastBackup = todayKey(); save(); render(); toast('Копия сохранена');
 }
-function importData(file) {
-  const fr = new FileReader();
-  fr.onload = () => {
-    try {
-      const parsed = JSON.parse(fr.result);
-      const d = parsed && parsed.data ? parsed.data : parsed;
-      if (!valid(d)) throw new Error('bad');
-      const n = d.habits.length, k = Object.keys(d.log).length;
-      if (!confirm(`Восстановить копию: ${n} привыч., ${k} дн. с отметками? Текущие данные заменятся.`)) return;
-      db = normalize(d); save(); toast('✅ Данные восстановлены'); render();
-    } catch (e) { toast('⚠️ Это не похоже на копию привычек'); }
-  };
-  fr.readAsText(file);
+async function importData(file) {
+  let d;
+  try { d = JSON.parse(await file.text()); d = d.data || d; } catch (e) { d = null; }
+  if (!valid(d)) return toast('Это не копия привычек');
+  if (!confirm(`Восстановить копию? Привычек: ${d.habits.length}. Текущие данные заменятся.`)) return;
+  db = normalize(d); save(); ui.swept.clear(); sweepMarked(); render(); toast('Данные восстановлены');
 }
 
-/* ================== env ================== */
-const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const isStandalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-
-/* ================== events ================== */
-function render() {
-  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
-  if (ui.tab === 'today') renderToday();
-  else if (ui.tab === 'stats') renderStats();
-  else renderHabits();
-}
-const H = {
-  tab(el) { ui.tab = el.dataset.tab; if (ui.tab === 'today') ui.day = null; render(); scrollTo(0, 0); },
-  prevday() { ui.day = addDays(curDay(), -1); render(); },
-  nextday() { const n = addDays(curDay(), 1); ui.day = n >= todayKey() ? null : n; render(); },
-  today() { ui.day = null; render(); },
-  togglemarked() { ui.showMarked = !ui.showMarked; render(); },
+/* ================== действия ================== */
+const A = {
+  tab(e) { ui.tab = e.dataset.tab; ui.panel = null; if (ui.tab === 'journal') ui.week = monday(todayKey()); render(); scrollTo(0, 0); },
+  cell(e) { openPanel(e.dataset.id, e.dataset.d); },
+  day(e) {
+    const d = e.dataset.d, p = ui.panel;
+    if (p) return openPanel(p.id, d);
+    const h = shown().find(x => !st(d, x)) || shown()[0];
+    if (h) openPanel(h.id, d);
+  },
+  mark(e) {
+    const p = ui.panel; if (!p) return;
+    const h = byId(p.id), s = e.dataset.s || null, patch = { s };
+    if (!s) patch.v = 0;
+    if (s === 'done' && h.type !== 'check') patch.v = Math.max(entry(p.day, h).v || 0, h.target);
+    change(p.day, h, patch);
+    if (p.sticky) refresh(); else closed();
+  },
+  step(e) { const p = ui.panel, h = byId(p.id); setAmount((entry(p.day, h).v || 0) + e.dataset.n * (h.type === 'time' ? 5 : 1)); },
+  filter(e) { ui.filter = ui.filter === e.dataset.v ? null : e.dataset.v; ui.panel = null; ui.swept.clear(); sweepMarked(); renderJournal(); },
+  showall() { ui.filter = null; renderJournal(); },
+  tag(e) { ui.tag = ui.tag === e.dataset.v ? null : e.dataset.v; ui.panel = null; renderJournal(); },
+  sweep() { ui.panel = null; refresh(); sweep(); },
   hidehint() { db.settings.installHintClosed = true; save(); render(); },
-  done(el) { act(el, 'done'); },
-  skip(el) { act(el, 'skip'); },
-  fail(el) { act(el, 'fail'); },
-  plus(el) {
-    const h = byId(el.dataset.id), day = curDay();
-    const wasDone = statusOf(day, h) === 'done';
-    setValue(h, day, valueOf(day, h) + stepOf(h), el);
-    if (statusOf(day, h) !== 'done') sfx.tick();
-    if (sheetState && sheetState.kind === 'change') { changeSheet(h); return; }
-    if (!wasDone && statusOf(day, h) === 'done') { el.classList.add('pop'); leaveThen(el.closest('.card'), render); }
-    else render();
+  toggle(e) { const k = e.dataset.k; db.settings[k] = !db.settings[k]; save(); render(); if (k === 'sound') sfx.ding(); },
+  export: exportData,
+  import() { $('#import-file').click(); },
+  close: pop,
+  manage() { push(manageSheet, { arch: '' }); },
+  arch(e) { cur().arch = e.dataset.v; redraw(); },
+  archive(e) { byId(e.dataset.id).archived = true; save(); redraw(); toast('Убрано в архив'); },
+  restore(e) { byId(e.dataset.id).archived = false; save(); redraw(); },
+  purge(e) {
+    const h = byId(e.dataset.id);
+    if (!confirm(`Удалить «${h.name}» вместе с историей? Отменить нельзя.`)) return;
+    db.habits = db.habits.filter(x => x !== h);
+    Object.keys(db.log).forEach(k => { delete db.log[k][h.id]; if (!Object.keys(db.log[k]).length) delete db.log[k]; });
+    save(); redraw();
   },
-  minus(el) { const h = byId(el.dataset.id), day = curDay(); setValue(h, day, valueOf(day, h) - stepOf(h), el); changeSheet(h); },
-  more(el) { changeSheet(byId(el.dataset.id)); },
-  change(el) { changeSheet(byId(el.dataset.id)); },
-  set(el) {
-    const h = byId(el.dataset.id), day = curDay(), s = el.dataset.s;
-    if (s === 'clear') change(h, day, () => setEntry(day, h, { s: null, v: 0 }));
-    else change(h, day, () => setEntry(day, h, { s }), el);
-    closeSheet();
+  new() { push(formSheet, { name: '', type: 'check', target: 1, unit: '', tags: ui.tag ? [ui.tag] : [], note: '' }); },
+  edit(e) { const h = byId(e.dataset.id); push(formSheet, { ...h, tags: [...h.tags] }); },
+  ideas() { cur().ideas = !cur().ideas; redraw(); },
+  idea(e) { Object.assign(cur(), { name: e.dataset.v, ideas: false }); redraw(); },
+  type(e) { const d = cur(); if (d.type !== e.dataset.v) { d.type = e.dataset.v; d.target = { check: 1, number: 8, time: 20 }[d.type]; } redraw(); },
+  ftag(e) { const d = cur(), v = e.dataset.v; d.tags = d.tags.includes(v) ? d.tags.filter(x => x !== v) : [...d.tags, v]; redraw(); },
+  fchain() { const d = cur(); d.chain = d.chain === false; redraw(); },
+  saveform() {
+    const d = cur(), name = d.name.trim();
+    if (!name) return toast('Напиши название');
+    const v = {
+      name, type: d.type, unit: (d.unit || '').trim(), tags: d.tags, chain: d.chain !== false, note: d.note || '',
+      target: d.type === 'check' ? 1 : Math.max(0.1, parseFloat(String(d.target).replace(',', '.')) || 1),
+    };
+    if (d.id) Object.assign(byId(d.id), v);
+    else db.habits.push({ id: uid(), ...v, start: todayKey(), order: Math.max(-1, ...db.habits.map(h => h.order)) + 1 });
+    save(); pop();
   },
-  detail(el) { detailSheet(byId(el.dataset.id)); },
-  calmonth(el) { detailSheet(byId(el.dataset.id), el.dataset.m); },
-  calday(el) {
-    const h = byId(el.dataset.id), k = el.dataset.k;
-    const order = [null, 'done', 'skip', 'fail'];
-    const next = order[(order.indexOf(statusOf(k, h)) + 1) % order.length];
-    change(h, k, () => setEntry(k, h, { s: next }), el);
-    detailSheet(h, sheetState.month);
+  detail(e) { push(detailSheet, { id: e.dataset.id, month: todayKey().slice(0, 7) }); },
+  month(e) {
+    const d = cur(), [y, m] = d.month.split('-').map(Number), n = keyOf(new Date(y, m - 1 + +e.dataset.n, 1)).slice(0, 7);
+    if (n <= todayKey().slice(0, 7)) { d.month = n; redraw(); }
   },
-  suggest(el) {
-    const s = SUGGEST[+el.dataset.i];
-    db.habits.push({ id: uid(), name: s.name, emoji: s.emoji, color: COLORS[db.habits.length % COLORS.length], type: 'check', target: 1, unit: '', start: todayKey(), order: db.habits.length });
-    save(); sfx.tick(); toast(`${s.emoji} Добавлено. Можно добавить ещё`);
-    render();
+  cal(e) {
+    const h = byId(cur().id), k = e.dataset.d, o = [null, 'done', 'fail', 'skip'];
+    change(k, h, { s: o[(o.indexOf(st(k, h)) + 1) % 4] }); redraw();
   },
-  new() { editSheet(null); },
-  edit(el) { editSheet(byId(el.dataset.id)); },
-  'pick-emoji'(el) { readEditFields(); sheetState.d.emoji = el.dataset.v; const f = document.getElementById('f-emoji'); if (f) f.value = ''; drawEdit(!sheetState.d.id); },
-  'pick-color'(el) { readEditFields(); sheetState.d.color = el.dataset.v; drawEdit(!sheetState.d.id); },
-  'pick-type'(el) {
-    readEditFields(); const d = sheetState.d; const prev = d.type; d.type = el.dataset.v;
-    if (prev !== d.type) d.target = d.type === 'time' ? 20 : d.type === 'number' ? Math.max(2, d.target) : 1;
-    drawEdit(!d.id);
-  },
-  'save-habit'() { saveHabit(); },
-  archive(el) { const h = byId(el.dataset.id); h.archived = true; save(); toast(`${h.emoji} Убрано в архив`); closeSheet(); },
-  restore(el) { const h = byId(el.dataset.id); h.archived = false; save(); render(); },
-  purge(el) {
-    const h = byId(el.dataset.id);
-    if (!confirm(`Удалить «${h.name}» навсегда вместе с историей? Это не отменить.`)) return;
-    db.habits = db.habits.filter(x => x.id !== h.id);
-    for (const d in db.log) { delete db.log[d][h.id]; if (!Object.keys(db.log[d]).length) delete db.log[d]; }
-    save(); render();
-  },
-  up(el) { move(el.dataset.id, -1); },
-  down(el) { move(el.dataset.id, 1); },
-  sound() { db.settings.sound = !db.settings.sound; save(); if (db.settings.sound) sfx.ding(); render(); },
-  export() { exportData(); },
-  import() { document.getElementById('import-file').click(); },
-  close() { closeSheet(); },
 };
-function act(el, s) {
-  const h = byId(el.dataset.id), day = curDay();
-  const card = el.closest('.card');
-  if (s === 'done') el.classList.add('pop');
-  setStatus(h, day, s, el);
-  leaveThen(card, render);
-}
-function move(id, dir) {
-  const hs = active(), i = hs.findIndex(h => h.id === id), j = i + dir;
-  if (j < 0 || j >= hs.length) return;
-  hs.forEach((h, k) => (h.order = k));
-  [hs[i].order, hs[j].order] = [hs[j].order, hs[i].order];
-  save(); render();
-}
-
+let swiped = false;
 document.addEventListener('click', e => {
+  if (swiped) { swiped = false; e.preventDefault(); return; }
+  // iOS не снимает фокус с поля при нажатии кнопки: сохраняем число до смены дня
+  const f = document.activeElement;
+  if (f && 'amount' in f.dataset && e.target !== f) f.blur();
+  if (e.target.classList.contains('layer')) return pop();
   const el = e.target.closest('[data-a]');
-  if (!el || el.disabled) return;
-  const fn = H[el.dataset.a];
-  if (fn) { e.preventDefault(); fn(el, e); }
+  if (el && !el.disabled && A[el.dataset.a]) A[el.dataset.a](el);
 });
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && !sheetWrap().hidden) closeSheet();
-  if (e.key === 'Enter' && sheetState && sheetState.kind === 'edit' && e.target.tagName === 'INPUT') saveHabit();
+document.addEventListener('input', e => { const k = e.target.dataset.f; if (k) cur()[k] = e.target.value; });
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.type === 'date' && isDay(t.value) && t.value <= todayKey()) {
+    const v = t.value; ui.week = monday(v); ui.panel = null; renderJournal();
+    if (shown()[0]) openPanel(shown()[0].id, v);
+  }
+  if ('amount' in t.dataset && ui.panel) setAmount(parseFloat(t.value.replace(',', '.')));
+  if (t.id === 'import-file') { if (t.files[0]) importData(t.files[0]); t.value = ''; }
 });
-document.getElementById('import-file').addEventListener('change', e => {
-  const f = e.target.files && e.target.files[0];
-  if (f) importData(f);
-  e.target.value = '';
-});
-// новый день, пока приложение было свёрнуто
-let lastSeen = todayKey();
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && todayKey() !== lastSeen) { lastSeen = todayKey(); ui.day = null; render(); }
+document.addEventListener('focusin', e => { if ('amount' in e.target.dataset) e.target.value = e.target.value === '0' ? '' : e.target.value; });
+document.addEventListener('focusout', e => { if ('amount' in e.target.dataset && !e.target.value) e.target.value = 0; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') pop(); if (e.key === 'Enter' && 'amount' in e.target.dataset) e.target.blur(); });
+
+/* смахивание недель */
+let sx = null, sy = 0;
+view.addEventListener('touchstart', e => {
+  swiped = false;
+  sx = ui.tab === 'journal' && e.touches.length === 1 && !e.target.closest('.tags, input') ? e.touches[0].clientX : null;
+  sy = e.touches[0].clientY;
+}, { passive: true });
+view.addEventListener('touchend', e => {
+  if (sx == null) return;
+  const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy; sx = null;
+  if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.8) return;
+  swiped = true; setTimeout(() => { swiped = false; }, 350);
+  goWeek(dx > 0 ? -1 : 1);
+}, { passive: true });
+
+/* перетаскивание порядка */
+document.addEventListener('pointerdown', e => {
+  const grip = e.target.closest('[data-grip]'); if (!grip) return;
+  const item = grip.parentElement, box = item.parentElement;
+  let y0 = e.clientY;
+  item.classList.add('drag');
+  const move = ev => {
+    const dy = ev.clientY - y0, n = item.nextElementSibling, p = item.previousElementSibling;
+    if (n && dy > n.offsetHeight / 2) { y0 += n.offsetHeight; n.after(item); }
+    else if (p && dy < -p.offsetHeight / 2) { y0 -= p.offsetHeight; p.before(item); }
+    item.style.transform = `translateY(${ev.clientY - y0}px)`;
+  };
+  const end = () => {
+    ['pointerup', 'pointercancel'].forEach(x => document.removeEventListener(x, end));
+    document.removeEventListener('pointermove', move);
+    item.classList.remove('drag'); item.style.transform = '';
+    $$('.item[data-id]', box).forEach((x, i) => { byId(x.dataset.id).order = i; });
+    save();
+  };
+  document.addEventListener('pointermove', move);
+  ['pointerup', 'pointercancel'].forEach(x => document.addEventListener(x, end));
 });
 
+/* новый день и обновления */
+let seen = todayKey();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (todayKey() !== seen) {
+    seen = todayKey();
+    Object.assign(ui, { week: monday(seen), panel: null, filter: 'today' });
+    ui.swept.clear(); sweepMarked();
+    if (!stack.length) render();
+  }
+  if (navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => {});
+});
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  const had = !!navigator.serviceWorker.controller;
+  let once = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (had && !once && !stack.length && !ui.panel) { once = true; location.reload(); }
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 }
+sweepMarked();
 render();
