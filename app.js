@@ -20,7 +20,7 @@ const short = k => `${toDate(k).getDate()} ${MON[toDate(k).getMonth()]}`;
 const TYPES = { check: 'Да / Нет', number: 'Число', time: 'Минуты' };
 const TAGS = ['Утро', 'День', 'Вечер', 'Спорт', 'Здоровье', 'Учёба', 'Работа', 'Дом'];
 const IDEAS = ['Зарядка', 'Чтение', 'Медитация', 'Прогулка', 'Без сладкого', 'Лечь до 23:30'];
-const fresh = () => ({ version: 1, habits: [], log: {}, settings: { sound: true, lastBackup: null, installHintClosed: false, autoHide: false } });
+const fresh = () => ({ version: 1, habits: [], log: {}, settings: { sound: true, lastBackup: null, installHintClosed: false, autoHide: false, autoNext: false, tapSound: false } });
 const isDay = k => /^\d{4}-\d\d-\d\d$/.test(k) && k > '2000';
 const valid = d => !!d && Array.isArray(d.habits) && !!d.log && typeof d.log === 'object' && d.habits.every(h => h && /^[\w-]+$/.test(h.id));
 function normalize(d) {
@@ -93,26 +93,55 @@ function tally(hs, from, to) {
 }
 const pct = r => r == null ? '—' : Math.round(r * 100) + '%';
 
-/* ================== звук: синтезируется на месте ================== */
+/* ================== звук: синтезируется на месте ==================
+   Звучат только события серии: рост, круглая дата, обвал. Щелчки касаний включаются отдельно. */
 const sfx = {
   ctx: null,
-  play(notes) {
-    if (!db.settings.sound) return;
-    const C = window.AudioContext || window.webkitAudioContext; if (!C) return;
-    const c = this.ctx || (this.ctx = new C());
-    if (c.state !== 'running') c.resume();
-    notes.forEach(([f, at, dur, vol]) => {
+  wake() {
+    if (!db.settings.sound) return null;
+    const C = window.AudioContext || window.webkitAudioContext; if (!C) return null;
+    if (!this.ctx) {
+      try { navigator.audioSession.type = 'ambient'; } catch (e) { /* не прерывать музыку: есть не везде */ }
+      this.ctx = new C();
+    }
+    if (this.ctx.state !== 'running') Promise.resolve(this.ctx.resume()).catch(() => {});
+    return this.ctx;
+  },
+  play(notes, type = 'sine') {
+    const c = this.wake(); if (!c) return;
+    notes.forEach(([f, at, dur, vol, to]) => {
       const t = c.currentTime + at, o = c.createOscillator(), g = c.createGain();
-      o.frequency.value = f;
+      o.type = type; o.frequency.setValueAtTime(f, t);
+      if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
       g.gain.setValueAtTime(0.0001, t);
       g.gain.exponentialRampToValueAtTime(vol, t + 0.006);
       g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
       o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + dur + 0.03);
     });
   },
-  ding() { this.play([[1175, 0, .5, .16], [2350, 0, .25, .05]]); },
   bell() { this.play([[523, 0, 1.1, .2], [587, .07, 1.05, .14], [2093, 0, .6, .07], [2349, .07, .55, .05]]); },
+  party() { this.bell(); this.play([[784, .16, .9, .12], [1047, .28, 1, .12], [1568, .4, 1.2, .07]]); },
+  tap() { if (db.settings.tapSound) this.play([[900, 0, .045, .05, 500]]); },
+  // Песок: сотни коротких шумовых крупинок, которые редеют, и мягкий спуск нот
+  crumble() {
+    const c = this.wake(); if (!c) return;
+    const sr = c.sampleRate, buf = c.createBuffer(1, Math.round(sr * 1.1), sr), x = buf.getChannelData(0);
+    for (let k = 0; k < 620; k++) {
+      const p = Math.random() ** 1.25, at = Math.floor(p * .95 * sr), len = Math.floor(sr * (.003 + Math.random() * .012)), a = (1 - p) ** .7 * (.25 + Math.random() * .75);
+      for (let n = 0; n < len && at + n < x.length; n++) x[at + n] += (Math.random() * 2 - 1) * a * (1 - n / len) ** 2;
+    }
+    const t = c.currentTime, src = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+    src.buffer = buf; f.type = 'lowpass'; f.frequency.setValueAtTime(3200, t); f.frequency.exponentialRampToValueAtTime(700, t + 1);
+    g.gain.value = .55; src.connect(f); f.connect(g); g.connect(c.destination); src.start(t);
+    this.play([[170, 0, .35, .13, 75], [392, .02, .28, .07, 370], [311, .12, .32, .07, 294], [233, .24, .45, .08, 208]]);
+  },
 };
+/* Лёгкая вибрация. На iPhone её даёт только системный переключатель. */
+function haptic() {
+  if (navigator.vibrate) { navigator.vibrate(8); return; }
+  const l = document.createElement('label'); l.style.display = 'none';
+  l.innerHTML = '<input type="checkbox" switch>'; document.head.append(l); l.click(); l.remove();
+}
 function toast(text) {
   const el = document.createElement('div'); el.className = 'toast'; el.textContent = text;
   document.getElementById('toasts').append(el); setTimeout(() => el.remove(), 2600);
@@ -132,10 +161,11 @@ const I = {
   broom: svg('<path d="M20 4l-8 8M9 9l6 6-3 5-8-8zM8 16l-2 1"/>'), grip: svg('<path d="M4 8h16M4 12h16M4 16h16"/>'),
 };
 // panel: {id, day, sticky}; swept — отмеченные привычки, убранные из списка
-const ui = { tab: 'journal', week: monday(todayKey()), panel: null, filter: 'today', tag: null, swept: new Set() };
+const ui = { tab: 'journal', week: monday(todayKey()), panel: null, filter: 'today', tag: null, swept: new Set(), bar: [0, 0] };
 const filterDay = () => ui.filter === 'today' ? todayKey() : ui.filter === 'yesterday' ? addDays(todayKey(), -1) : null;
+const due = (h, d) => !st(d, h) && h.start <= d;
 const tagged = () => active().filter(h => !ui.tag || h.tags.includes(ui.tag));
-const shown = () => { const d = filterDay(); return tagged().filter(h => !d || !st(d, h) || !ui.swept.has(h.id)); };
+const shown = () => { const d = filterDay(); return tagged().filter(h => !d || due(h, d) || (st(d, h) && !ui.swept.has(h.id))); };
 const sweepMarked = () => { const d = filterDay(); if (d) tagged().forEach(h => st(d, h) && ui.swept.add(h.id)); };
 
 const STATE = { done: 'сделано', fail: 'не сделано', skip: 'пропуск' };
@@ -146,12 +176,14 @@ function cellClass(h, d, ch) {
 function rowHTML(h) {
   const ch = chainOf(h);
   return `<section class="row" data-row="${h.id}"><div class="row-head"><strong>${esc(h.name)}</strong>
-    ${h.type !== 'check' ? `<span class="goal">${h.target} ${esc(unit(h))}</span>` : ''}<span class="chain"></span></div>
+    ${h.type !== 'check' ? `<span class="goal">${h.target} ${esc(unit(h))}</span>` : ''}<span class="chain${h.chain !== false && ch.len >= 3 ? ' on' : ''}"></span></div>
     <div class="cells">${weekOf(ui.week).map(d => `<button data-a="cell" data-id="${h.id}" data-d="${d}" class="${cellClass(h, d, ch)}"><span></span></button>`).join('')}</div>
     <div class="drawer"><div></div></div></section>`;
 }
 function renderJournal() {
-  const hs = active(), rows = shown(), t = todayKey();
+  const hs = active(), t = todayKey();
+  if (ui.tag && !hs.some(h => h.tags.includes(ui.tag))) ui.tag = null; // метку убрали у последней привычки
+  const rows = shown();
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent), app = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   const lb = db.settings.lastBackup;
   const stale = hs.length && (lb ? lb <= addDays(t, -7) : Object.keys(db.log).length >= 5);
@@ -159,10 +191,10 @@ function renderJournal() {
   if (ios && !app && !db.settings.installHintClosed) banner = `<div class="banner"><p>Чтобы поставить приложение: «Поделиться» → «На экран Домой». Отмечай уже в нём.</p><button class="btn soft" data-a="hidehint">Скрыть</button></div>`;
   else if (stale) banner = `<div class="banner"><p>Пора сохранить копию данных</p><button class="btn" data-a="export">Сохранить</button></div>`;
   const body = rows.length ? rows.map(rowHTML).join('')
-    : hs.length ? `<div class="empty"><h2>Здесь всё отмечено</h2><p>Осталось только отдыхать.</p><button class="btn soft" data-a="showall">Показать все привычки</button></div>`
+    : hs.length ? `<div class="empty"><svg class="tick" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28"/><path d="M20 33l8 8 16-17"/></svg><h2>Здесь всё отмечено</h2><p>Осталось только отдыхать.</p><button class="btn soft" data-a="showall">Показать все привычки</button></div>`
     : `<div class="empty"><h2>Пока нет привычек</h2><p>Добавь первую и отмечай её каждый день.</p><button class="btn" data-a="new">Новая привычка</button></div>`;
   view.innerHTML = `<header class="top"><button class="round" data-a="manage" aria-label="Список привычек">${I.menu}</button>
-    <div><label class="date"><span></span><input type="date" max="${t}" aria-label="Выбрать дату"></label><div class="wbar" role="img"><i class="g"></i><i class="r"></i></div></div>
+    <div><label class="date"><span></span><input type="date" max="${t}" aria-label="Выбрать дату"></label><div class="wbar" role="img"><i class="g" style="width:${ui.bar[0]}%"></i><i class="r" style="width:${ui.bar[1]}%"></i></div></div>
     <button class="round" data-a="new" aria-label="Новая привычка">${I.plus}</button></header>
     <div id="slide"><div class="week">${weekOf(ui.week).map((d, i) => `<button data-a="day" data-d="${d}" class="${i > 4 ? 'we' : ''}${d === t ? ' today' : ''}" ${d > t ? 'disabled' : ''}><small>${WD[i]}</small><b>${toDate(d).getDate()}</b></button>`).join('')}</div>
     <div class="filters"></div>${banner}<div id="rows">${body}</div></div>`;
@@ -177,13 +209,14 @@ function refresh() {
     : ui.week === monday(t) ? 'Эта неделя' : `${short(week[0])} – ${short(week[6])}`) + ' ▾';
   $$('.week button').forEach(b => b.classList.toggle('sel', !!p && b.dataset.d === p.day));
   let g = 0, r = 0, all = 0;
-  tagged().forEach(h => week.forEach(d => { const s = st(d, h); if (d > t || s === 'skip') return; all++; if (s === 'done') g++; if (s === 'fail') r++; }));
-  $('.wbar .g').style.width = (all ? g / all * 100 : 0) + '%';
-  $('.wbar .r').style.width = (all ? r / all * 100 : 0) + '%';
+  tagged().forEach(h => week.forEach(d => { const s = st(d, h); if (d > t || d < h.start || s === 'skip') return; all++; if (s === 'done') g++; if (s === 'fail') r++; }));
+  ui.bar = [g, r].map(x => all ? x / all * 100 : 0);
+  $('.wbar .g').style.width = ui.bar[0] + '%';
+  $('.wbar .r').style.width = ui.bar[1] + '%';
   $('.wbar').setAttribute('aria-label', `За неделю сделано ${g} из ${all}`);
 
   const tags = [...new Set(active().flatMap(h => h.tags))];
-  const left = d => tagged().filter(h => !st(d, h)).length;
+  const left = d => tagged().filter(h => due(h, d)).length;
   const y = left(addDays(t, -1)), fd = filterDay();
   const broom = fd && shown().some(h => st(fd, h));
   const html = active().length ? `<div class="tags">${tags.map(x => `<button class="tag ${x === ui.tag ? 'on' : ''}" data-a="tag" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
@@ -199,7 +232,7 @@ function refresh() {
 
   $$('[data-row]').forEach(row => {
     const h = byId(row.dataset.row), ch = chainOf(h), badge = $('.chain', row), on = h.chain !== false && ch.len >= 3;
-    badge.classList.toggle('on', on); badge.textContent = on ? ch.len : '';
+    badge.classList.toggle('on', on); if (on) badge.textContent = ch.len; badge.setAttribute('aria-hidden', !on);
     $$('.cell', row).forEach(c => {
       const d = c.dataset.d, v = entry(d, h).v;
       c.className = cellClass(h, d, ch);
@@ -231,15 +264,70 @@ function openPanel(id, day) {
   const p = ui.panel;
   if (p && p.id === id && p.day === day) return closed();
   ui.panel = { id, day, sticky: !!p && p.id === id };
-  refresh();
+  refresh(); reveal();
+}
+/* Панель нижней привычки не должна прятаться под меню. */
+function reveal() {
+  setTimeout(() => {
+    const row = ui.panel && $(`[data-row="${ui.panel.id}"]`); if (!row) return;
+    const over = $('.cells', row).getBoundingClientRect().bottom + $('.keys', row).offsetHeight + 24 - $('.tabbar').getBoundingClientRect().top;
+    if (over > 0) scrollBy({ top: over, behavior: calm() ? 'auto' : 'smooth' });
+  }, 310);
 }
 function closed() { ui.panel = null; refresh(); if (db.settings.autoHide) setTimeout(sweep, 450); }
+const BIG = n => n % 50 === 0 || [7, 14, 21, 30, 365].includes(n);
 function change(k, h, patch) {
-  const was = st(k, h), len = chainOf(h).len;
+  const was = st(k, h), a = chainOf(h);
   setEntry(k, h, patch); save();
-  if (st(k, h) !== 'done' || was === 'done') return;
-  const n = chainOf(h).len;
-  if (h.chain !== false && n >= 3 && n > len) sfx.bell(); else sfx.ding();
+  const s = st(k, h), b = chainOf(h), on = h.chain !== false;
+  if (s === was) return;
+  haptic();
+  const row = ui.tab === 'journal' ? $(`[data-row="${h.id}"]`) : null, cell = row && $(`.cell[data-d="${k}"]`, row);
+  if (cell) move(cell, [{ transform: 'scale(1)' }, { transform: 'scale(.86)' }, { transform: 'scale(1)' }], { duration: 260 });
+  if (on && s === 'done' && b.len >= 3 && b.len > a.len) {
+    if (BIG(b.len)) sfx.party(); else sfx.bell();
+    if (row) requestAnimationFrame(() => grow(row, b.len));
+  } else if (on && s === 'fail' && a.len >= 3 && b.len < a.len) {
+    sfx.crumble();
+    if (!row) return;
+    grains([...$$('.cell', row).filter(c => a.days.has(c.dataset.d) && !b.days.has(c.dataset.d)), $('.chain', row)], false);
+    move($('.cells', row), [0, -4, 4, -3, 2, 0].map(x => ({ transform: `translateX(${x}px)` })), { duration: 340 });
+  }
+}
+const markPatch = (k, h, s) => s === 'done' && h.type !== 'check' ? { s, v: Math.max(entry(k, h).v || 0, h.target) } : s ? { s } : { s, v: 0 };
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function move(el, frames, opt) { if (!calm() && el.animate) return el.animate(frames, { easing: 'ease-out', ...opt }); }
+/* По серии пробегает волна, затем подпрыгивает счётчик. */
+function grow(row, len) {
+  const dots = $$('.cell.link', row), badge = $('.chain', row);
+  dots.forEach((c, i) => move(c, [{ transform: 'scale(1)' }, { transform: 'scale(2.1)' }, { transform: 'scale(1)' }], { duration: 300, delay: i * 60, pseudoElement: '::after' }));
+  move(badge, [{ transform: 'scale(1)' }, { transform: 'scale(1.3)' }, { transform: 'scale(1)' }], { duration: 380, delay: dots.length * 60 });
+  if (BIG(len)) setTimeout(() => grains([badge, ...dots], true), dots.length * 60);
+}
+/* Крупинки: сыплются вниз при обвале, взлетают на круглой дате. */
+function grains(els, up) {
+  if (calm()) return;
+  const cv = document.createElement('canvas'), g = cv.getContext('2d'), q = Math.min(2, devicePixelRatio || 1), W = innerWidth, H = innerHeight;
+  cv.className = 'grains'; cv.width = W * q; cv.height = H * q; g.scale(q, q); document.body.append(cv);
+  const col = up ? ['#5cc46c', '#1c8a43', '#f5b82e'] : ['#5cc46c', '#4aa95a', '#2d7f3d'];
+  const ps = els.flatMap(e => {
+    const r = e.getBoundingClientRect();
+    return r.width ? Array.from({ length: up ? 16 : 34 }, () => ({
+      x: r.left + Math.random() * r.width, y: r.top + Math.random() * r.height, at: up ? 0 : Math.random() * 260,
+      vx: (Math.random() - .5) * (up ? 260 : 50), vy: up ? -120 - Math.random() * 260 : Math.random() * 30, z: 1.2 + Math.random() * 2, c: col[Math.random() * 3 | 0],
+    })) : [];
+  });
+  const t0 = performance.now(), life = 1050;
+  requestAnimationFrame(function frame(now) {
+    const ms = now - t0; g.clearRect(0, 0, W, H);
+    if (ms > life) return cv.remove();
+    ps.forEach(p => {
+      const t = Math.max(0, ms - p.at) / 1000; if (!t) return;
+      g.globalAlpha = Math.max(0, 1 - ms / life); g.fillStyle = p.c;
+      g.beginPath(); g.arc(p.x + p.vx * t, p.y + p.vy * t + 380 * t * t, p.z, 0, 7); g.fill();
+    });
+    requestAnimationFrame(frame);
+  });
 }
 function setAmount(v) {
   const p = ui.panel, h = byId(p.id), s = st(p.day, h);
@@ -256,16 +344,19 @@ function sweep() {
   sweepMarked();
   setTimeout(() => { if (ui.tab === 'journal') renderJournal(); }, 330);
 }
-function goWeek(n) {
-  const w = addDays(ui.week, n * 7);
-  if (w > monday(todayKey())) return;
-  ui.panel = null;
-  $('#slide').className = n < 0 ? 'out-r' : 'out-l';
-  setTimeout(() => {
+function goWeek(n, from = 0) {
+  const w = addDays(ui.week, n * 7), el = $('#slide');
+  if (w > monday(todayKey())) return back(el, from);
+  ui.panel = null; el.style.transform = '';
+  const swap = () => {
     if (ui.tab !== 'journal') return;
-    ui.week = w; renderJournal(); $('#slide').className = n < 0 ? 'in-r' : 'in-l';
-  }, 140);
+    ui.week = w; renderJournal();
+    move($('#slide'), [{ transform: `translateX(${n * 60}%)`, opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 240, easing: 'cubic-bezier(.3,.7,.2,1)' });
+  };
+  move(el, [{ transform: `translateX(${from}px)`, opacity: 1 }, { transform: `translateX(${-n * 70}%)`, opacity: 0 }], { duration: 150, easing: 'ease-in', fill: 'forwards' });
+  setTimeout(swap, calm() ? 0 : 150);
 }
+function back(el, from) { el.style.transform = ''; move(el, [{ transform: `translateX(${from}px)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.3,1.4,.5,1)' }); }
 
 /* ================== статистика и настройки ================== */
 function renderStats() {
@@ -297,7 +388,7 @@ function renderStats() {
 function renderSetup() {
   const s = db.settings;
   const sw = (k, name, sub) => `<button class="line" data-a="toggle" data-k="${k}" role="switch" aria-checked="${!!s[k]}"><span>${name}<small>${sub}</small></span><i class="switch ${s[k] ? 'on' : ''}"></i></button>`;
-  view.innerHTML = `<div class="page"><h1>Настройки</h1><div class="group">${sw('sound', 'Звук', 'Не слышен в беззвучном режиме')}${sw('autoHide', 'Сразу убирать отмеченные', 'Иначе их убирает кнопка с метлой')}</div>
+  view.innerHTML = `<div class="page"><h1>Настройки</h1><div class="group">${sw('sound', 'Звуки серии', 'Не слышны в беззвучном режиме')}${sw('tapSound', 'Щелчки при касании', 'Тихие, работают вместе со звуками серии')}${sw('autoNext', 'Сразу к следующей привычке', 'После отметки откроется следующая неотмеченная')}${sw('autoHide', 'Сразу убирать отмеченные', 'Иначе их убирает кнопка с метлой')}</div>
     <h2>Копия данных</h2><div class="group"><button class="line" data-a="export"><span>Сохранить копию<small>${s.lastBackup ? 'Последняя: ' + short(s.lastBackup) : 'Ещё не делалась'}</small></span></button>
     <button class="line" data-a="import"><span>Восстановить из копии<small>Заменит текущие данные</small></span></button></div>
     <p class="note">Отметки хранятся только на этом телефоне. Если удалить иконку, они удалятся вместе с ней.</p></div>`;
@@ -314,11 +405,11 @@ function redraw() { const s = stack[stack.length - 1]; if (s) s.el.firstChild.in
 function push(draw, data) {
   const el = document.createElement('div');
   el.className = 'layer'; el.innerHTML = '<div class="sheet" role="dialog" aria-modal="true"></div>';
-  $('#sheets').append(el); stack.push({ el, draw, data }); redraw();
+  $('#sheets').append(el); stack.push({ el, draw, data }); redraw(); document.body.classList.add('lock');
 }
 function pop() {
   const s = stack.pop(); if (!s) return;
-  s.el.classList.add('bye'); setTimeout(() => s.el.remove(), 300);
+  s.el.classList.add('bye'); s.el.firstChild.style.transform = ''; document.body.classList.toggle('lock', !!stack.length); setTimeout(() => s.el.remove(), 300);
   redraw(); render();
 }
 const seg = (a, opts, now) => `<div class="seg">${opts.map(([v, l]) => `<button data-a="${a}" data-v="${v}" class="${v === now ? 'on' : ''}">${l}</button>`).join('')}</div>`;
@@ -390,11 +481,13 @@ const A = {
   },
   mark(e) {
     const p = ui.panel; if (!p) return;
-    const h = byId(p.id), s = e.dataset.s || null, patch = { s };
-    if (!s) patch.v = 0;
-    if (s === 'done' && h.type !== 'check') patch.v = Math.max(entry(p.day, h).v || 0, h.target);
-    change(p.day, h, patch);
-    if (p.sticky) refresh(); else closed();
+    const h = byId(p.id);
+    change(p.day, h, markPatch(p.day, h, e.dataset.s || null));
+    if (p.sticky) return refresh();
+    const list = shown(), i = list.indexOf(h);
+    const next = db.settings.autoNext && e.dataset.s && [...list.slice(i + 1), ...list.slice(0, i)].find(x => due(x, p.day));
+    if (!next) return closed();
+    ui.panel = { id: next.id, day: p.day, sticky: false }; refresh(); reveal();
   },
   step(e) { const p = ui.panel, h = byId(p.id); setAmount((entry(p.day, h).v || 0) + e.dataset.n * (h.type === 'time' ? 5 : 1)); },
   filter(e) { ui.filter = ui.filter === e.dataset.v ? null : e.dataset.v; ui.panel = null; ui.swept.clear(); sweepMarked(); renderJournal(); },
@@ -402,7 +495,7 @@ const A = {
   tag(e) { ui.tag = ui.tag === e.dataset.v ? null : e.dataset.v; ui.panel = null; renderJournal(); },
   sweep() { ui.panel = null; refresh(); sweep(); },
   hidehint() { db.settings.installHintClosed = true; save(); render(); },
-  toggle(e) { const k = e.dataset.k; db.settings[k] = !db.settings[k]; save(); render(); if (k === 'sound') sfx.ding(); },
+  toggle(e) { const k = e.dataset.k; db.settings[k] = !db.settings[k]; save(); render(); if (k === 'sound') sfx.bell(); haptic(); },
   export: exportData,
   import() { $('#import-file').click(); },
   close: pop,
@@ -441,8 +534,8 @@ const A = {
     if (n <= todayKey().slice(0, 7)) { d.month = n; redraw(); }
   },
   cal(e) {
-    const h = byId(cur().id), k = e.dataset.d, o = [null, 'done', 'fail', 'skip'];
-    change(k, h, { s: o[(o.indexOf(st(k, h)) + 1) % 4] }); redraw();
+    const h = byId(cur().id), k = e.dataset.d, o = [null, 'done', 'skip', 'fail']; // «нет» последним, чтобы не рушить серию по пути к пропуску
+    change(k, h, markPatch(k, h, o[(o.indexOf(st(k, h)) + 1) % 4])); redraw();
   },
 };
 let swiped = false;
@@ -453,6 +546,7 @@ document.addEventListener('click', e => {
   if (f && 'amount' in f.dataset && e.target !== f) f.blur();
   if (e.target.classList.contains('layer')) return pop();
   const el = e.target.closest('[data-a]');
+  if (el) { sfx.wake(); sfx.tap(); }
   if (el && !el.disabled && A[el.dataset.a]) A[el.dataset.a](el);
 });
 document.addEventListener('input', e => { const k = e.target.dataset.f; if (k) cur()[k] = e.target.value; });
@@ -467,22 +561,48 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('focusin', e => { if ('amount' in e.target.dataset) e.target.value = e.target.value === '0' ? '' : e.target.value; });
 document.addEventListener('focusout', e => { if ('amount' in e.target.dataset && !e.target.value) e.target.value = 0; });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') pop(); if (e.key === 'Enter' && 'amount' in e.target.dataset) e.target.blur(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') pop(); if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.blur(); });
 
-/* смахивание недель */
-let sx = null, sy = 0;
+/* смахивание недель: страница едет за пальцем */
+let sw = null;
 view.addEventListener('touchstart', e => {
   swiped = false;
-  sx = ui.tab === 'journal' && e.touches.length === 1 && !e.target.closest('.tags, input') ? e.touches[0].clientX : null;
-  sy = e.touches[0].clientY;
+  sw = ui.tab === 'journal' && e.touches.length === 1 && !e.target.closest('.tags, input') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, on: null } : null;
 }, { passive: true });
-view.addEventListener('touchend', e => {
-  if (sx == null) return;
-  const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy; sx = null;
-  if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.8) return;
+view.addEventListener('touchmove', e => {
+  if (!sw || sw.on === false) return;
+  const dx = e.touches[0].clientX - sw.x, dy = e.touches[0].clientY - sw.y;
+  if (sw.on === null) { if (Math.hypot(dx, dy) < 10) return; sw.on = Math.abs(dx) > Math.abs(dy) * 1.4; if (!sw.on) return; }
+  sw.dx = dx < 0 && ui.week === monday(todayKey()) ? dx / 5 : dx; // вперёд от текущей недели некуда
+  $('#slide').style.transform = `translateX(${sw.dx}px)`;
+}, { passive: true });
+const endSwipe = ok => {
+  const s = sw; sw = null;
+  if (!s || !s.on) return;
   swiped = true; setTimeout(() => { swiped = false; }, 350);
-  goWeek(dx > 0 ? -1 : 1);
+  if (ok && Math.abs(s.dx) > 60) goWeek(s.dx > 0 ? -1 : 1, s.dx); else back($('#slide'), s.dx);
+};
+view.addEventListener('touchend', () => endSwipe(true), { passive: true });
+view.addEventListener('touchcancel', () => endSwipe(false), { passive: true });
+
+/* лист закрывается смахиванием вниз; форму так не закрываем, чтобы не потерять ввод */
+let pull = null;
+const sheets = $('#sheets');
+sheets.addEventListener('touchstart', e => {
+  const el = e.target.closest('.sheet'), top = stack[stack.length - 1];
+  pull = el && top && top.draw !== formSheet && el.scrollTop <= 0 && !e.target.closest('[data-grip]') ? { el, y: e.touches[0].clientY, dy: 0 } : null;
 }, { passive: true });
+sheets.addEventListener('touchmove', e => {
+  if (!pull) return;
+  pull.dy = pull.el.scrollTop > 0 ? 0 : Math.max(0, e.touches[0].clientY - pull.y);
+  pull.el.style.transform = pull.dy > 6 ? `translateY(${pull.dy}px)` : '';
+}, { passive: true });
+['touchend', 'touchcancel'].forEach(t => sheets.addEventListener(t, () => {
+  const p = pull; pull = null;
+  if (!p || p.dy <= 6) return;
+  if (t === 'touchend' && p.dy > 110) return pop();
+  p.el.style.transform = ''; move(p.el, [{ transform: `translateY(${p.dy}px)` }, { transform: 'none' }], { duration: 220 });
+}, { passive: true }));
 
 /* перетаскивание порядка */
 document.addEventListener('pointerdown', e => {
@@ -490,7 +610,7 @@ document.addEventListener('pointerdown', e => {
   const item = grip.parentElement, box = item.parentElement;
   let y0 = e.clientY;
   item.classList.add('drag');
-  const move = ev => {
+  const drag = ev => {
     const dy = ev.clientY - y0, n = item.nextElementSibling, p = item.previousElementSibling;
     if (n && dy > n.offsetHeight / 2) { y0 += n.offsetHeight; n.after(item); }
     else if (p && dy < -p.offsetHeight / 2) { y0 -= p.offsetHeight; p.before(item); }
@@ -498,19 +618,19 @@ document.addEventListener('pointerdown', e => {
   };
   const end = () => {
     ['pointerup', 'pointercancel'].forEach(x => document.removeEventListener(x, end));
-    document.removeEventListener('pointermove', move);
+    document.removeEventListener('pointermove', drag);
     item.classList.remove('drag'); item.style.transform = '';
     $$('.item[data-id]', box).forEach((x, i) => { byId(x.dataset.id).order = i; });
     save();
   };
-  document.addEventListener('pointermove', move);
+  document.addEventListener('pointermove', drag);
   ['pointerup', 'pointercancel'].forEach(x => document.addEventListener(x, end));
 });
 
 /* новый день и обновления */
 let seen = todayKey();
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible') return;
+  if (document.visibilityState !== 'visible') { if (sfx.ctx) { sfx.ctx.close(); sfx.ctx = null; } return; } // после сворачивания iOS глушит старый звук
   if (todayKey() !== seen) {
     seen = todayKey();
     Object.assign(ui, { week: monday(seen), panel: null, filter: 'today' });
