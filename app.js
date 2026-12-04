@@ -462,7 +462,7 @@ async function importData(file) {
   try { d = JSON.parse(await file.text()); d = d.data || d; } catch (e) { d = null; }
   if (!valid(d)) return toast('Это не копия привычек');
   if (!confirm(`Восстановить копию? Привычек: ${d.habits.length}. Текущие данные заменятся.`)) return;
-  db = normalize(d); save(); ui.swept.clear(); sweepMarked(); render(); toast('Данные восстановлены');
+  db = normalize(d); db.settings.starter = true; save(); ui.swept.clear(); sweepMarked(); render(); toast('Данные восстановлены');
 }
 
 /* ================== действия ================== */
@@ -625,6 +625,67 @@ document.addEventListener('pointerdown', e => {
   ['pointerup', 'pointercancel'].forEach(x => document.addEventListener(x, end));
 });
 
+/* журнал: зажать ряд и перетащить */
+let held = null;
+view.addEventListener('touchstart', e => {
+  drop();
+  const row = e.target.closest('.row-head, .cells') && e.target.closest('[data-row]');
+  if (!row || e.touches.length > 1 || $$('[data-row]').length < 2) return;
+  const { clientX: x, clientY: y } = e.touches[0];
+  held = { row, x, y, y0: y, on: false, timer: setTimeout(lift, 350) };
+}, { passive: true });
+function lift() {
+  held.on = true; sw = null;
+  held.row.classList.add('lift'); haptic(); edge();
+}
+function follow() {
+  const { row } = held;
+  const swap = (x, down) => {
+    const size = row.offsetHeight;
+    held.y0 += down ? x.offsetHeight : -x.offsetHeight;
+    // двигаем соседа: ряд под пальцем остаётся на месте, и iPhone не теряет касание
+    if (down) row.before(x); else row.after(x);
+    move(x, [{ transform: `translateY(${down ? size : -size}px)` }, { transform: 'none' }], { duration: 200 });
+  };
+  for (;;) {
+    const dy = held.y - held.y0, n = row.nextElementSibling, p = row.previousElementSibling;
+    if (n && dy > n.offsetHeight / 2) swap(n, true);
+    else if (p && dy < -p.offsetHeight / 2) swap(p, false);
+    else break;
+  }
+  row.style.transform = `translateY(${held.y - held.y0}px)`;
+}
+/* у края экрана список прокручивается сам */
+function edge() {
+  if (!held || !held.on) return;
+  const step = held.y < 110 ? -7 : held.y > innerHeight - 130 ? 7 : 0;
+  if (step) { const was = scrollY; scrollBy(0, step); held.y0 -= scrollY - was; follow(); }
+  requestAnimationFrame(edge);
+}
+function drop() {
+  const d = held; held = null;
+  if (!d) return;
+  clearTimeout(d.timer);
+  if (!d.on) return;
+  swiped = true; setTimeout(() => { swiped = false; }, 350);
+  const from = d.row.style.transform || 'none';
+  d.row.classList.remove('lift'); d.row.style.transform = '';
+  if (!d.row.isConnected) return;
+  move(d.row, [{ transform: from }, { transform: 'none' }], { duration: 200 });
+  // скрытые сейчас привычки остаются на своих местах
+  const ids = $$('[data-row]').map(x => x.dataset.row), queue = ids.map(byId);
+  active().map(h => ids.includes(h.id) ? queue.shift() : h).forEach((h, i) => { h.order = i; });
+  save();
+}
+view.addEventListener('touchmove', e => {
+  if (!held) return;
+  const { clientX: x, clientY: y } = e.touches[0];
+  if (!held.on) { if (Math.hypot(x - held.x, y - held.y) > 8) drop(); return; }
+  if (e.cancelable) e.preventDefault();
+  held.y = y; follow();
+}, { passive: false });
+['touchend', 'touchcancel'].forEach(t => view.addEventListener(t, drop));
+
 /* новый день и обновления */
 let seen = todayKey();
 document.addEventListener('visibilitychange', () => {
@@ -644,6 +705,14 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     if (had && !once && !stack.length && !ui.panel) { once = true; location.reload(); }
   });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+}
+/* Стартовые привычки: добавляются один раз, удалённые не возвращаются */
+if (!db.settings.starter) {
+  const have = db.habits.map(h => h.name.trim().toLowerCase());
+  ['Подъём по первому будильнику', 'Медитация', 'Аффирмации', 'Чтение книги', 'Разминка ног', 'Планирование дня вечером']
+    .filter(name => !have.includes(name.toLowerCase()))
+    .forEach(name => db.habits.push({ id: uid(), name, type: 'check', target: 1, start: todayKey(), tags: [], order: Math.max(-1, ...db.habits.map(h => h.order)) + 1 }));
+  db.settings.starter = true; save();
 }
 sweepMarked();
 render();

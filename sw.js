@@ -1,5 +1,5 @@
 // Офлайн-кэш. При любом изменении файлов приложения увеличь VERSION и ?v= в index.html.
-const VERSION = 'habits-v4';
+const VERSION = 'habits-v5';
 const ASSETS = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest',
   './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 

@@ -56,6 +56,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round
 /* привычка: неделя полосой */
 .row { overflow: hidden; transition: height .32s var(--ease), opacity .25s; }
 .row.gone { opacity: 0; }
+.row.lift { position: relative; z-index: 2; background: #fff; border-radius: 14px; box-shadow: 0 0 0 6px #fff, 0 8px 24px 6px rgba(0,0,0,.18); }
 .row-head { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 8px 18px 4px; }
 .row-head strong { flex: 1; min-width: 0; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
 .row-head .goal { font-size: 13px; color: var(--muted); white-space: nowrap; }
