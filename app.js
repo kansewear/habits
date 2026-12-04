@@ -136,12 +136,8 @@ const sfx = {
     this.play([[170, 0, .35, .13, 75], [392, .02, .28, .07, 370], [311, .12, .32, .07, 294], [233, .24, .45, .08, 208]]);
   },
 };
-/* Лёгкая вибрация. На iPhone её даёт только системный переключатель. */
-function haptic() {
-  if (navigator.vibrate) { navigator.vibrate(8); return; }
-  const l = document.createElement('label'); l.style.display = 'none';
-  l.innerHTML = '<input type="checkbox" switch>'; document.head.append(l); l.click(); l.remove();
-}
+/* Вибрация на Android. На iPhone её даёт только касание настоящего переключателя, он лежит поверх кнопки «Да». */
+function haptic() { if (navigator.vibrate) navigator.vibrate(8); }
 function toast(text) {
   const el = document.createElement('div'); el.className = 'toast'; el.textContent = text;
   document.getElementById('toasts').append(el); setTimeout(() => el.remove(), 2600);
@@ -248,7 +244,7 @@ function drawPanel(row, h) {
   if (open && !$('.keys', dr)) {
     dr.firstChild.innerHTML = `<div class="keys"><div class="ptr"><i></i></div>
       ${h.type !== 'check' ? `<div class="amount"><button data-a="step" data-n="-1" aria-label="Меньше">−</button><label><input inputmode="decimal" data-amount aria-label="Сколько сделано">из ${h.target} ${esc(unit(h))}</label><button data-a="step" data-n="1" aria-label="Больше">+</button></div>` : ''}
-      <div class="kgrid">${key('', 'erase', I.erase, 'Стереть')}${key('done', 'yes', I.ok, 'Да')}${key('fail', 'no', I.x, 'Нет')}${key('skip', '', I.skip, 'Пропуск')}</div></div>`;
+      <div class="kgrid">${key('', 'erase', I.erase, 'Стереть')}<div class="key yes"><input class="touch" type="checkbox" switch data-a="mark" data-s="done" aria-label="Да"><span>${I.ok}</span>Да</div>${key('fail', 'no', I.x, 'Нет')}${key('skip', '', I.skip, 'Пропуск')}</div></div>`;
     dr.offsetHeight; // запускает анимацию раскрытия
   }
   dr.classList.toggle('open', open); dr.inert = !open;
@@ -547,6 +543,8 @@ document.addEventListener('click', e => {
   if (e.target.classList.contains('layer')) return pop();
   const el = e.target.closest('[data-a]');
   if (el) { sfx.wake(); sfx.tap(); }
+  // переключатель сначала щёлкает сам, потом панель закрывается
+  if (el && el.classList.contains('touch')) return void setTimeout(() => A.mark(el));
   if (el && !el.disabled && A[el.dataset.a]) A[el.dataset.a](el);
 });
 document.addEventListener('input', e => { const k = e.target.dataset.f; if (k) cur()[k] = e.target.value; });
